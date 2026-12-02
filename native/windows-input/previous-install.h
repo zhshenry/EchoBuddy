@@ -28,6 +28,9 @@ inline std::wstring previousUserUninstaller() {
     std::wstring path(registered+1,static_cast<size_t>(end-registered-1));
     auto split = path.find_last_of(L'\\');
     if (split == std::wstring::npos || _wcsicmp(path.c_str()+split+1,L"Uninstall EchoBuddy.exe") != 0) return {};
+    // An old per-user registry key can point at the directory just upgraded in place.
+    const auto newMarker = path.substr(0, split) + L"\\resources\\speech-service.id";
+    if (GetFileAttributesW(newMarker.c_str()) != INVALID_FILE_ATTRIBUTES) return {};
     return GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES ? std::wstring() : path;
 }
 
