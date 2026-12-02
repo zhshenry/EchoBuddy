@@ -17,6 +17,11 @@ jobs:
         run: |
           gh release download v0.2.10 --pattern 'EchoBuddy-Setup-*-x64.exe' --dir "$env:RUNNER_TEMP/previous"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          for ($attempt = 0; $attempt -lt 36; $attempt++) {
+            $assets = (gh release view v0.3.0 --json assets | ConvertFrom-Json).assets
+            if (@($assets | Where-Object { $_.state -eq 'uploaded' }).Count -eq 3) { break }
+            Start-Sleep 10
+          }
           gh release download v0.3.0 --dir "$env:RUNNER_TEMP/candidate"
       - name: Check install, registration, reinstall and removal
         run: ./verify-windows-installer.ps1
