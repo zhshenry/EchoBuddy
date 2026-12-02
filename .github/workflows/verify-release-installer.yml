@@ -1,5 +1,6 @@
 name: Verify the v0.3.0 Windows installer
 on:
+  workflow_dispatch:
   push:
     branches: [codex/verify-windows-installer-v0.3.0]
 permissions:
@@ -17,9 +18,9 @@ jobs:
         run: |
           gh release download v0.2.10 --pattern 'EchoBuddy-Setup-*-x64.exe' --dir "$env:RUNNER_TEMP/previous"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          for ($attempt = 0; $attempt -lt 36; $attempt++) {
+          for ($attempt = 0; $attempt -lt 60; $attempt++) {
             $assets = (gh release view v0.3.0 --json assets | ConvertFrom-Json).assets
-            if (@($assets | Where-Object { $_.state -eq 'uploaded' }).Count -eq 3) { break }
+            if ($assets.digest -contains 'sha256:4e55ce917388983821415cf31c0acca5c66fa5c4996b5ffab582b0257bdc42bf') { break }
             Start-Sleep 10
           }
           gh release download v0.3.0 --dir "$env:RUNNER_TEMP/candidate"

@@ -12,6 +12,7 @@ function Run-Setup($exe, $arguments) {
 }
 $folder = Join-Path $env:RUNNER_TEMP 'candidate'
 $setup = Get-Item (Join-Path $folder 'EchoBuddy-Setup-0.3.0-x64.exe')
+Check ((Get-FileHash -Algorithm SHA256 $setup.FullName).Hash -eq '4e55ce917388983821415cf31c0acca5c66fa5c4996b5ffab582b0257bdc42bf') 'The candidate is the locally verified binary'
 $feed = Get-Content (Join-Path $folder 'latest.yml') -Raw
 $hash = [Convert]::ToBase64String([Convert]::FromHexString((Get-FileHash -Algorithm SHA512 $setup.FullName).Hash))
 Check ($feed.Contains($hash) -and $feed.Contains($setup.Length.ToString()) -and $feed.Contains('isAdminRightsRequired: true')) 'The update feed matches the installer and requires elevation'
