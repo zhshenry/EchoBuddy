@@ -1,0 +1,23 @@
+name: Verify the v0.3.0 Windows installer
+on:
+  push:
+    branches: [codex/verify-windows-installer-v0.3.0]
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download the previous release and the candidate
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.2.10 --pattern 'EchoBuddy-Setup-*-x64.exe' --dir "$env:RUNNER_TEMP/previous"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gh release download v0.3.0 --dir "$env:RUNNER_TEMP/candidate"
+      - name: Check install, registration, reinstall and removal
+        run: ./verify-windows-installer.ps1
+        shell: pwsh
