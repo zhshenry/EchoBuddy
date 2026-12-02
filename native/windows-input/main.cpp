@@ -16,6 +16,8 @@
 #include <vector>
 
 #include "chat-target-watch.h"
+#include "previous-install.h"
+#include "../windows-tsf/registration.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -51,11 +53,13 @@ static GUITHREADINFO guiThread(DWORD thread) {
     return GetGUIThreadInfo(thread, &info) ? info : GUITHREADINFO{};
 }
 
+static DWORD permittedTarget = 0; // Optional restriction for a cooperating test application.
+
 static Target foregroundTarget(DWORD appPid, GUITHREADINFO& info) {
     Target target;
     target.foreground = GetForegroundWindow();
     const DWORD thread = GetWindowThreadProcessId(target.foreground, &target.process);
-    if (!thread || !target.process || target.process == appPid) return {};
+    if (!thread || !target.process || target.process == appPid || (permittedTarget && target.process != permittedTarget)) return {};
     info = guiThread(thread);
     target.focus = info.hwndFocus;
     if (target.focus && !IsWindowEnabled(target.focus)) return {};
@@ -721,14 +725,15 @@ static const char* insertText(IUIAutomation* automation, DWORD appPid, const Tar
         if (!sameTarget(automation, current, confirmed, watch)) return "moved";
         current = std::move(confirmed);
     }
-    if (next && current.nativeEdit) {
+    if (current.nativeEdit) {
         // Insert the batch in one edit so a caret move cannot split it across positions.
         Target confirmed = current;
         if (!captureNativeEdit(confirmed) || !sameTarget(automation, current, confirmed, watch) ||
-            !stillFocused(confirmed) || !watch.unchanged()) return "moved";
+            !stillFocused(confirmed) || (next && !watch.unchanged())) return "moved";
         DWORD_PTR result = 0;
         if (!SendMessageTimeoutW(confirmed.focus, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(text.c_str()),
             SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, &result)) return "partial";
+        if (!next) return "written";
         *next = advanceTarget(automation, appPid, confirmed, text, &watch);
         return next->foreground ? "written" : "partial";
     }
@@ -753,8 +758,58 @@ static const char* insertText(IUIAutomation* automation, DWORD appPid, const Tar
     return next->foreground ? "written" : "partial";
 }
 
+// A recording can acquire a TSF range even in an editor that exposes no UIA text range.
+static Target speechTarget(IUIAutomation* automation, DWORD appPid) {
+    GUITHREADINFO info{};
+    Target target = foregroundTarget(appPid, info);
+    if (!target.focus || GetAncestor(target.focus, GA_ROOT) != target.foreground ||
+        (info.flags & (GUI_INMENUMODE | GUI_INMOVESIZE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE))) return {};
+    if (isNativeEdit(target.focus)) {
+        if ((GetWindowLongPtrW(target.focus, GWL_STYLE) & (ES_READONLY | ES_PASSWORD)) || !captureNativeEdit(target)) return {};
+        return target;
+    }
+    if (automation && SUCCEEDED(automation->GetFocusedElement(&target.element)) && target.element) {
+        if (!enabledTextTarget(target.element.Get())) return {};
+        if (!belongsToWindow(target.element.Get(), target)) target.element.Reset();
+    }
+    return target;
+}
+
+struct SpeechCapture {
+    Target target;
+    GUID ticket{};
+    bool begin(IUIAutomation* automation, DWORD appPid, const Target& initial, const ChatTargetWatch& watch) {
+        target = speechTarget(automation, appPid);
+        if (!sameFocus(initial, target) || !watch.editorUnchanged() || FAILED(CoCreateGuid(&ticket))) return false;
+        const auto receipt = speech::ask(target.foreground, target.focus, ticket, speech::Operation::capture);
+        if (receipt == speech::Reply::captured && watch.editorUnchanged()) return true;
+        ticket = GUID_NULL;
+        return false;
+    }
+    speech::Reply write(IUIAutomation* automation, DWORD appPid, const ChatTargetWatch& watch, const std::wstring& text) {
+        const auto until = GetTickCount64() + 1500;
+        while (modifiersDown()) {
+            if (GetForegroundWindow() != target.foreground || GetTickCount64() >= until) return speech::Reply::moved;
+            Sleep(10);
+        }
+        auto current = speechTarget(automation, appPid);
+        if (!watch.editorUnchanged() || !sameEditor(automation,target,current)) return speech::Reply::moved;
+        if (target.nativeEdit && (!current.nativeEdit || target.selectionStart != current.selectionStart ||
+            target.selectionEnd != current.selectionEnd)) return speech::Reply::moved;
+        return speech::ask(target.foreground,target.focus,ticket,speech::Operation::write,text);
+    }
+};
+
 int main(int argc, char** argv) {
-    if (argc != 2) return 2;
+    if (argc == 4 && std::strcmp(argv[2], "--only-target") == 0) {
+        permittedTarget = std::strtoul(argv[3], nullptr, 10);
+        if (!permittedTarget) return 2;
+    } else if (argc != 2) return 2;
+    if (argc == 2 && std::strcmp(argv[1], "--migration-needed") == 0) {
+        std::cout << (previousUserUninstaller().empty() ? "no" : "yes") << std::endl;
+        return 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "--migrate-user") == 0) { retireUserInstall(); return 0; }
     const auto appPid = std::strtoul(argv[1], nullptr, 10);
     if (!appPid || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 2;
     {
@@ -766,6 +821,7 @@ int main(int argc, char** argv) {
             settings->put_TransactionTimeout(700);
         }
         Target saved;
+        SpeechCapture speechCapture;
         ChatTargetWatch watch;
         bool streaming = false;
         std::string command;
@@ -774,11 +830,15 @@ int main(int argc, char** argv) {
             const bool beginStreaming = command == "capture-stream" || command.rfind("capture-stream ", 0) == 0;
             if (beginStreaming || command == "capture" || command.rfind("capture ", 0) == 0) {
                 watch.stop();
+                speechCapture = {};
                 streaming = beginStreaming;
                 std::istringstream arguments(command);
                 std::string verb;
                 DictationShortcut shortcut;
                 arguments >> verb >> shortcut.key >> shortcut.modifiers;
+                GUITHREADINFO initialInfo{};
+                const auto initial = foregroundTarget(appPid, initialInfo);
+                if (!streaming) speech::enableForKeyboard(initial.focus);
                 saved = capture(automation.Get(), appPid, CaptureMode::guarded, &watch, shortcut);
                 if (streaming && saved.usesClipboard() && !saved.nativeEdit && !saved.selection &&
                     saved.paste != PasteMode::guarded && !editorValue(saved.element.Get())) saved.paste = PasteMode::guarded;
@@ -788,19 +848,31 @@ int main(int argc, char** argv) {
                         ((!streaming && saved.hasCaret()) || (watch.watching() && watch.unchanged())));
                 if (captured) response = guarded ? "paste-on-stop" : "captured";
                 else saved = {};
-                if (!captured || (!guarded && !streaming && saved.hasCaret())) watch.stop();
+                const bool speechReady = !streaming && !saved.excelCell &&
+                    speechCapture.begin(automation.Get(), appPid, initial, watch);
+                if (speechReady) response = "captured-tsf";
+                else if (!captured || (!guarded && !streaming && saved.hasCaret())) watch.stop();
             } else if (command == "clear") {
                 watch.stop();
+                speechCapture = {};
                 saved = {};
                 response = "ok";
             } else if (command.rfind("insert ", 0) == 0) {
                 Target next;
-                response = insertText(automation.Get(), appPid, &saved, decodeText(command.substr(7)), watch,
+                const auto text = decodeText(command.substr(7));
+                const auto outcome = speechCapture.ticket == GUID_NULL || text.empty() ? speech::Reply::unsupported :
+                    speechCapture.write(automation.Get(), appPid, watch, text);
+                speechCapture = {};
+                if (outcome == speech::Reply::written) response = "written-tsf";
+                else if (outcome == speech::Reply::uncertain) response = "partial";
+                else if (outcome == speech::Reply::moved) response = "moved";
+                else response = insertText(automation.Get(), appPid, &saved, text, watch,
                     streaming && saved.paste != PasteMode::guarded ? &next : nullptr);
                 saved = std::move(next);
                 if (!saved.foreground) watch.stop();
             } else if (command.rfind("current ", 0) == 0) {
                 watch.stop();
+                speechCapture = {};
                 response = insertText(automation.Get(), appPid, nullptr, decodeText(command.substr(8)), watch);
                 saved = {};
             }

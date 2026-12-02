@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url);
 const { version } = require('../package.json');
 const electronDist = dirname(require('electron'));
 const build = spawnSync(process.execPath, [
+  '--require', join(root, 'tooling/installer-template.cjs'),
   require.resolve('electron-builder/out/cli/cli.js'), '--win', 'nsis', '--x64', '--publish', 'never',
   `--config.electronDist=${electronDist}`,
 ], { cwd: root, stdio: 'inherit', windowsHide: true });

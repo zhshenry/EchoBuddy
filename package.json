@@ -1,7 +1,7 @@
 {
   "name": "echobuddy",
   "productName": "EchoBuddy",
-  "version": "0.2.10",
+  "version": "0.3.0",
   "private": true,
   "description": "Windows 离线桌面听写",
   "author": "zhshenry",
@@ -56,8 +56,10 @@
     },
     "nsis": {
       "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
+      "perMachine": true,
+      "packElevateHelper": true,
+      "allowToChangeInstallationDirectory": false,
+      "include": "tooling/speech-install.nsh",
       "installerIcon": "assets/icon.ico",
       "uninstallerIcon": "assets/icon.ico",
       "installerHeader": "assets/installer-header.bmp",

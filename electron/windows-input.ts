@@ -24,15 +24,15 @@ export class WindowsInput {
       command += ` ${code} ${modifiers}`;
     }
     const value = await this.ask(command);
-    const result = value === 'captured' || value === 'paste-on-stop' ? value : 'unavailable';
-    recordFeedbackEvent({ stage: 'input:capture', status: result });
+    const result = value === 'captured-tsf' ? 'captured' : value === 'captured' || value === 'paste-on-stop' ? value : 'unavailable';
+    recordFeedbackEvent({ stage: 'input:capture', status: value === 'captured-tsf' ? value : result });
     return result;
   }
   async insert(text: string, original: boolean): Promise<WriteResult> {
     const command = original ? 'insert' : 'current';
     const value = await this.ask(command + ' ' + Buffer.from(text, 'utf16le').toString('hex'));
-    const result = value === 'written' || value === 'moved' || value === 'partial' || value === 'paste-unconfirmed' ? value : 'unavailable';
-    recordFeedbackEvent({ stage: 'input:' + command, status: result });
+    const result = value === 'written-tsf' ? 'written' : value === 'written' || value === 'moved' || value === 'partial' || value === 'paste-unconfirmed' ? value : 'unavailable';
+    recordFeedbackEvent({ stage: 'input:' + command, status: value === 'written-tsf' ? value : result });
     return result;
   }
   clear(): void { if (this.child) void this.ask('clear'); }

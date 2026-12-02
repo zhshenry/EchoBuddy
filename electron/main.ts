@@ -1,6 +1,7 @@
 import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, net, protocol, screen, session, shell, Tray } from 'electron';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { autoUpdater } from 'electron-updater';
@@ -40,6 +41,26 @@ else void app.whenReady().then(start).catch(error => {
 
 async function start() {
   const appPath = app.getAppPath();
+  let inputPath = app.isPackaged ? join(process.resourcesPath, 'echo-input.exe') : join(appPath, 'dist-native/echo-input.exe');
+  if (app.isPackaged) {
+    try {
+      const id = readFileSync(join(process.resourcesPath, 'speech-service.id'), 'utf8').trim();
+      const common = process.env.CommonProgramW6432 || process.env.CommonProgramFiles;
+      if (common && /^\{[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\}$/i.test(id)) {
+        const broker = join(common, 'EchoBuddy Speech', id, 'echo-input.exe');
+        if (existsSync(broker)) {
+          inputPath = broker;
+          if (!process.argv.includes('--after-user-migration') &&
+              execFileSync(broker, ['--migration-needed'], { windowsHide: true, encoding: 'utf8', timeout: 3000 }).trim() === 'yes') {
+            // The old uninstaller closes any running EchoBuddy.exe, including the new one.
+            app.relaunch({ execPath: broker, args: ['--migrate-user'] });
+            app.quit();
+            return;
+          }
+        }
+      }
+    } catch { /* Unpacked builds can still use the bundled input helper. */ }
+  }
   const dist = join(appPath, 'dist');
   const preload = join(__dirname, 'preload.cjs');
   const icon = join(appPath, 'assets/icon.ico');
@@ -259,7 +280,7 @@ async function start() {
   session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) =>
     canRecord(contents) && permission === 'media' && details.mediaType === 'audio');
 
-  const input = new WindowsInput(app.isPackaged ? join(process.resourcesPath, 'echo-input.exe') : join(appPath, 'dist-native/echo-input.exe'));
+  const input = new WindowsInput(inputPath);
   const dictation = new Dictation(speech, input, value => {
     overlay.setAttention(!!(value.pending || value.message || meeting.snapshot().message));
     say('dictation:state', value);

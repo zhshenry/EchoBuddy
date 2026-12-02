@@ -21,6 +21,8 @@
 
 ## Install and get started
 
-1. Open the release page above. Under **Assets**, download `EchoBuddy-Setup-<version>-x64.exe` and run the installer.
+1. Open the release page above. Under **Assets**, download `EchoBuddy-Setup-<version>-x64.exe` and run the installer. Starting with v0.3.0, approve the Windows administrator prompt during installation or upgrade to register the Windows text service. Daily dictation runs with ordinary user permissions.
 2. Open EchoBuddy and place the cursor where you want the text. Click the microphone on the floating bar or press the default shortcut, `Ctrl+Alt+M`.
 3. Click the button or press the same shortcut again to stop dictating.
+
+In whole-sentence mode, EchoBuddy first tries the Windows Text Services Framework (TSF) to insert the transcript at the caret captured when recording began. You can keep using your usual input method. If the editor cannot use TSF, EchoBuddy tries its existing insertion methods. If the caret moved or delivery could not be confirmed, you can review the transcript in the bubble.

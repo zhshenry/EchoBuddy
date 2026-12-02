@@ -34,17 +34,28 @@ const nativeOptions = {
     LIB: [join(vc, 'lib/x64'), ...['ucrt', 'um'].map(dir => join(sdkRoot, 'Lib', sdk, dir, 'x64'))].join(';'),
   },
 };
-function compile(name, source, libraries) {
+function compile(name, source, libraries, dll = false) {
   const native = spawnSync(join(compiler, 'cl.exe'), [
     '/nologo', '/O2', '/EHsc', '/MT', '/W4', '/std:c++17', '/utf-8',
-    '/DUNICODE', '/D_UNICODE', `/Fo${join(nativeOut, name + '.obj')}`,
-    `/Fe${join(nativeOut, name + '.exe')}`, join(root, source), '/link', ...libraries,
+    '/DUNICODE', '/D_UNICODE', ...(dll ? ['/LD', `/Fo${nativeOut}\\`] : [`/Fo${join(nativeOut, name + '.obj')}`]),
+    `/Fe${join(nativeOut, name + (dll ? '.dll' : '.exe'))}`, ...[source].flat().map(file => join(root, file)), '/link', ...libraries,
   ], nativeOptions);
   if (native.error) throw native.error;
   if (native.status !== 0) process.exit(native.status || 1);
 }
-compile('echo-input', 'native/windows-input/main.cpp', ['User32.lib', 'Gdi32.lib', 'Ole32.lib', 'OleAut32.lib', 'UIAutomationCore.lib', 'Uuid.lib']);
+compile('echo-input', 'native/windows-input/main.cpp', ['User32.lib', 'Gdi32.lib', 'Ole32.lib', 'OleAut32.lib', 'UIAutomationCore.lib', 'Uuid.lib', 'Advapi32.lib', 'Shell32.lib']);
 compile('echo-meeting', 'native/windows-meeting/main.cpp', ['Ole32.lib', 'Uuid.lib']);
+compile('echo-speech', ['native/windows-tsf/service.cpp', 'native/windows-tsf/registration.cpp'], [
+  'User32.lib', 'Advapi32.lib', 'Ole32.lib', 'OleAut32.lib', 'Uuid.lib', 'RuntimeObject.lib',
+  '/EXPORT:DllGetClassObject,PRIVATE', '/EXPORT:DllCanUnloadNow,PRIVATE',
+  '/EXPORT:DllRegisterServer,PRIVATE', '/EXPORT:DllUnregisterServer,PRIVATE',
+], true);
+if (process.argv.includes('--test-tsf')) {
+  compile('tsf-editor-test', 'tests/windows-tsf/editor.cpp', ['User32.lib', 'Ole32.lib', 'Uuid.lib']);
+  const result = spawnSync(join(nativeOut, 'tsf-editor-test.exe'), [String(process.pid)], nativeOptions);
+  if (result.error) throw result.error;
+  if (result.status !== 0) process.exit(result.status || 1);
+}
 
 await build({
   absWorkingDir: root,
