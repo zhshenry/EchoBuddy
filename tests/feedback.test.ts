@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FeedbackService, FEEDBACK_ORIGIN } from '../electron/feedback-service';
@@ -59,6 +59,107 @@ test('malformed receipts cannot mark a report sent; progress needs an explicit f
   assert.equal(feedbackStatus({ ...record, status: 'submitted', progress: 'resolved' }), '已提交，待处理');
   assert.equal(feedbackStatus({ ...record, status: 'submitted', progress: 'resolved', fixVersion: 'v3.1.1' }), '已解决 · v3.1.1');
 });
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+
+test('removing a saved feedback drops only that history entry and its app-data images', async t => {
+  const downloads = mkdtempSync(join(tmpdir(), 'feedback-downloads-'));
+  t.after(() => rmSync(downloads, { recursive: true, force: true }));
+  const { directory, service } = fixture(t, async () => { throw new Error('delete must not send'); }, 'echobuddy');
+  const kept = service.prepare('留下这一条', 'settings-feedback', [{ name: 'keep.png', source: 'file', data: png }]);
+  const removed = service.prepare('删除这一条', 'settings-feedback', [{ name: 'shot.png', source: 'file', data: png }]);
+  const removedId = removed.payload.feedbackId;
+  const removedImage = join(directory, 'attachments', removedId, '01-shot.png');
+  const keptImage = join(directory, 'attachments', kept.payload.feedbackId, '01-keep.png');
+  assert.equal(existsSync(removedImage), true);
+  const saved = await service.savePackage(removedId, downloads, 'maintainer');
+  const exported = saved.handoff?.packagePath ?? '';
+  assert.equal(existsSync(exported), true);
+  const extra = join(downloads, 'notes.txt');
+  writeFileSync(extra, 'keep');
+  service.remove(removedId);
+  assert.equal(existsSync(removedImage), false);
+  assert.equal(existsSync(join(directory, 'attachments', removedId)), false);
+  assert.equal(existsSync(exported), true);
+  assert.equal(existsSync(extra), true);
+  assert.equal(existsSync(keptImage), true);
+  assert.equal(Buffer.compare(Buffer.from(service.images(kept.payload.feedbackId)[0].data), png), 0);
+  assert.deepEqual(service.list().map(item => item.payload.feedbackId), [kept.payload.feedbackId]);
+  const restarted = new FeedbackService(directory, 'echobuddy', '1.2.3', async () => { throw new Error('unused'); });
+  assert.deepEqual(restarted.list().map(item => item.payload.feedbackId), [kept.payload.feedbackId]);
+  assert.equal(existsSync(join(directory, 'feedback-events.json')), true);
+  const stored = JSON.parse(readFileSync(join(directory, 'feedback-history.json'), 'utf8')) as { payload: { feedbackId: string } }[];
+  assert.deepEqual(stored.map(item => item.payload.feedbackId), [kept.payload.feedbackId]);
+});
+
+test('invalid or unknown feedback ids are rejected and the saved history stays', t => {
+  const { service } = fixture(t, async () => { throw new Error('unused'); });
+  const record = service.prepare('留下这一条', 'settings-feedback');
+  const id = record.payload.feedbackId;
+  for (const value of ['', 'not-an-id', '../attachments', `${id}/../../etc/passwd`, 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA', null, undefined, 0]) {
+    assert.throws(() => service.remove(value), /反馈编号无效。/);
+  }
+  assert.throws(() => service.remove('00000000-0000-4000-8000-000000000000'), /找不到本机反馈记录。/);
+  assert.deepEqual(service.list().map(item => item.payload.feedbackId), [id]);
+});
+
+test('a record that is still sending cannot be removed, and deletion is local after it finishes', async t => {
+  let id = '';
+  let release: () => void = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const { directory, service } = fixture(t, async () => {
+    await gate;
+    return Response.json({ feedbackId: id, status: 'submitted' });
+  });
+  id = service.prepare('发送中的反馈', 'settings-feedback').payload.feedbackId;
+  const pending = service.send(id);
+  assert.throws(() => service.remove(id), /这条反馈正在处理，请稍后再删除。/);
+  assert.equal(service.list().length, 1);
+  release();
+  assert.equal((await pending).status, 'submitted');
+  service.remove(id);
+  assert.deepEqual(service.list(), []);
+  assert.deepEqual(JSON.parse(readFileSync(join(directory, 'feedback-history.json'), 'utf8')), []);
+});
+
+test('a history or image failure does not claim a feedback record is gone', t => {
+  const { directory, service } = fixture(t, async () => { throw new Error('unused'); }, 'echobuddy');
+  const record = service.prepare('删不掉的反馈', 'settings-feedback', [{ name: 'shot.png', source: 'file', data: png }]);
+  const id = record.payload.feedbackId;
+  const folder = join(directory, 'attachments', id);
+  const image = join(folder, '01-shot.png');
+  const probe = join(folder, 'probe');
+  writeFileSync(probe, 'x');
+  chmodSync(folder, 0o555);
+  let blocked = false;
+  try { rmSync(probe); } catch { blocked = true; }
+  chmodSync(folder, 0o755);
+  rmSync(probe, { force: true });
+  if (blocked) {
+    chmodSync(folder, 0o555);
+    try {
+      assert.throws(() => service.remove(id), /无法删除本机反馈图片，记录仍保留。/);
+      assert.equal(service.list()[0]?.payload.feedbackId, id);
+      assert.equal(existsSync(image), true);
+      const stored = JSON.parse(readFileSync(join(directory, 'feedback-history.json'), 'utf8')) as { payload: { feedbackId: string } }[];
+      assert.equal(stored[0]?.payload.feedbackId, id);
+    } finally { chmodSync(folder, 0o755); }
+  }
+  const marker = join(directory, 'write-probe');
+  chmodSync(directory, 0o555);
+  let writeBlocked = false;
+  try { writeFileSync(marker, 'x'); } catch { writeBlocked = true; }
+  chmodSync(directory, 0o700);
+  if (existsSync(marker)) rmSync(marker);
+  if (writeBlocked) {
+    chmodSync(directory, 0o555);
+    try { assert.throws(() => service.remove(id), /无法更新本机反馈记录，请重试。/); }
+    finally { chmodSync(directory, 0o700); }
+    assert.equal(service.list()[0]?.payload.feedbackId, id);
+    assert.equal(existsSync(image), true);
+  }
+  assert.equal(blocked || writeBlocked, true);
+});
+
 test('large diagnostic metadata is bounded before the user previews the exact upload', t => {
   const { service } = fixture(t, async () => { throw new Error('preview must not send'); });
   for (let index = 0; index < 100; index++) service.record({ stage: '测'.repeat(160), tool: '测'.repeat(160), errorCode: '测'.repeat(160), messageId: '测'.repeat(160) });

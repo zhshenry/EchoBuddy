@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { arch, platform, release } from 'node:os';
 import { feedbackEvents, feedbackPackageFilename, feedbackSummary, redactFeedback, type FeedbackEvent, type FeedbackImageContent, type FeedbackProduct, type FeedbackRecord } from '../shared/feedback';
 import { describeFeedbackImage, feedbackImageBytes, feedbackImageRejection, takeFeedbackImages, type FeedbackImageDraft, type FeedbackImageInput } from '../shared/feedback-images';
@@ -50,6 +50,30 @@ export class FeedbackService {
     this.write(this.eventsPath, this.events);
   }
   list(): FeedbackRecord[] { return structuredClone(this.records); }
+  remove(id: unknown): void {
+    if (!validId(id)) throw new Error('反馈编号无效。');
+    if (this.active.has(id)) throw new Error('这条反馈正在处理，请稍后再删除。');
+    const previous = this.records;
+    if (!previous.some(item => item.payload.feedbackId === id)) throw new Error('找不到本机反馈记录。');
+    const next = previous.filter(item => item.payload.feedbackId !== id);
+    try {
+      this.write(this.historyPath, next);
+    } catch {
+      throw new Error('无法更新本机反馈记录，请重试。');
+    }
+    this.records = next;
+    try {
+      this.removeAttachments(id);
+    } catch {
+      let restored = false;
+      try {
+        this.write(this.historyPath, previous);
+        this.records = previous;
+        restored = true;
+      } catch { /* The history file could not be put back; surface the deletion failure below. */ }
+      throw new Error(restored ? '无法删除本机反馈图片，记录仍保留。' : '无法删除本机反馈，请重试。');
+    }
+  }
   prepare(description: unknown, page: unknown, images?: unknown): FeedbackRecord {
     if (typeof description !== 'string' || !description.trim() || description.length > 4000 || typeof page !== 'string' || page.length > 160) throw new Error('请填写 1–4000 字的问题描述。');
     if (this.records.length >= 100) throw new Error('本机已保存 100 条反馈，请先备份并整理反馈历史。');
@@ -114,7 +138,22 @@ export class FeedbackService {
   }
   private attachmentPath(id: string, name: string): string {
     if (!validId(id) || !/^\d{2}-[\p{L}\p{N}._-]{1,40}\.(png|jpg|webp|gif)$/u.test(name)) throw new Error('图片附件无效。');
-    return join(this.directory, 'attachments', id, name);
+    return join(this.attachmentsDirectory(id), name);
+  }
+  private attachmentsDirectory(id: string): string {
+    if (!validId(id)) throw new Error('反馈编号无效。');
+    const root = join(this.directory, 'attachments');
+    const folder = join(root, id);
+    if (relative(root, folder) !== id) throw new Error('反馈编号无效。');
+    return folder;
+  }
+  private removeAttachments(id: string): void {
+    const root = join(this.directory, 'attachments');
+    if (existsSync(root) && lstatSync(root).isSymbolicLink()) throw new Error('无法删除本机反馈图片。');
+    const folder = this.attachmentsDirectory(id);
+    if (!existsSync(folder)) return;
+    if (lstatSync(folder).isSymbolicLink()) throw new Error('无法删除本机反馈图片。');
+    rmSync(folder, { recursive: true, force: true });
   }
   private readImage(id: string, name: string): Buffer {
     const path = this.attachmentPath(id, name);

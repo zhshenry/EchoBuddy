@@ -683,8 +683,16 @@ input.voiceprint-name { flex: 0 1 15rem; max-width: 15rem; }
   padding: 12px 0; font-size: var(--section-title-size); font-weight: var(--semibold); line-height: var(--compact-line-height);
 }
 .settings-content .feedback-history > summary::marker { color: var(--muted); }
-.settings-content .feedback-history ul { overflow: hidden; border: 1px solid var(--line); border-radius: 8px; }
-.settings-content .feedback-history li button { padding: 9px 10px; border-radius: 0; }
+.settings-content .feedback-history ul { overflow: hidden; min-width: 0; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; }
+.settings-content .feedback-history-row { min-width: 0; max-width: 100%; flex-wrap: wrap; }
+.settings-content .feedback-history li button.feedback-history-open { padding: 9px 10px; border-radius: 0; }
+.settings-content .feedback-history li button.feedback-history-delete {
+  width: auto; max-width: 100%; margin: 8px 8px 8px 0; border-radius: 7px; white-space: normal;
+  background: #f3f4f4; color: var(--muted);
+}
+.settings-content .feedback-panel .settings-confirm-dialog { max-width: calc(100% - 32px); }
+.settings-content .feedback-panel .settings-confirm-actions { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.settings-content .feedback-panel .settings-confirm-dialog button { max-width: 100%; white-space: normal; }
 .settings-content .feedback-history li span {
   display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
 }

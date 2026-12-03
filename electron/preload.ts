@@ -10,7 +10,8 @@ function listen<T>(channel: string, callback: (value: T) => void): () => void {
 const bridge: DesktopBridge = {
   feedback: {
     prepare: (description, page, images) => ipcRenderer.invoke('feedback:prepare', description, page, images),
-    list: () => ipcRenderer.invoke('feedback:list'), images: id => ipcRenderer.invoke('feedback:images', id),
+    list: () => ipcRenderer.invoke('feedback:list'), remove: id => ipcRenderer.invoke('feedback:remove', id),
+    images: id => ipcRenderer.invoke('feedback:images', id),
     send: (id, channel) => ipcRenderer.invoke('feedback:send', id, channel),
     delivery: force => ipcRenderer.invoke('feedback:delivery', force), setMode: mode => ipcRenderer.invoke('feedback:setMode', mode),
     copyWelink: id => ipcRenderer.invoke('feedback:copyWelink', id),

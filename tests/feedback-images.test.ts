@@ -265,7 +265,7 @@ test('the feedback page shows an empty attachment area, removable thumbnails, er
   assert.match(html, /role="alert"/);
   const api: FeedbackBridge = {
     prepare: async () => { throw new Error('unused'); },
-    list: async () => [], images: async () => [],
+    list: async () => [], remove: async () => { throw new Error('unused'); }, images: async () => [],
     delivery: async () => { throw new Error('unused'); }, setMode: async () => { throw new Error('unused'); },
     send: async () => { throw new Error('unused'); }, refresh: async () => { throw new Error('unused'); },
     export: async () => false, copy: async () => {}, copyWelink: async () => { throw new Error('unused'); },

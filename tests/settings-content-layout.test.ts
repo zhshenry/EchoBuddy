@@ -91,6 +91,23 @@ test('feedback image attachments wrap inside the settings content width', () => 
   assert.match(rule('.settings-content .feedback-image-note'), /overflow-wrap:\s*anywhere/);
 });
 
+test('feedback history delete and confirm dialog stay inside the settings content width', () => {
+  assert.match(rule('.settings-confirm-dialog'), /overflow-wrap:\s*anywhere/);
+  assert.match(rule('.settings-confirm-dialog'), /width:\s*min\(360px,\s*calc\(100% - 32px\)\)/);
+  const row = rule('.settings-content .feedback-history-row');
+  assert.match(row, /min-width:\s*0/);
+  assert.match(row, /max-width:\s*100%/);
+  assert.match(row, /flex-wrap:\s*wrap/);
+  const remove = rule('.settings-content .feedback-history li button.feedback-history-delete');
+  assert.match(remove, /max-width:\s*100%/);
+  assert.match(remove, /white-space:\s*normal/);
+  const dialog = rule('.settings-content .feedback-panel .settings-confirm-dialog');
+  assert.match(dialog, /max-width:\s*calc\(100% - 32px\)/);
+  assert.match(rule('.settings-content .feedback-panel .settings-confirm-actions'), /flex-wrap:\s*wrap/);
+  assert.match(rule('.settings-content .feedback-panel .settings-confirm-dialog button'), /max-width:\s*100%/);
+  assert.match(rule('.settings-content .feedback-panel .settings-confirm-dialog button'), /white-space:\s*normal/);
+});
+
 test('narrow settings windows only tighten content padding', () => {
   const narrow = css.match(/@media \(max-width:\s*480px\)\s*\{(.*)\}\s*$/)?.[1] ?? '';
   assert.match(narrow, /\.settings-layout\s*\{[^}]*grid-template-columns:\s*120px minmax\(0,\s*1fr\)/);
