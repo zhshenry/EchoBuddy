@@ -117,6 +117,9 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
   const [imageError, setImageError] = useState('');
   const [imageLoadError, setImageLoadError] = useState('');
   const [notice, setNotice] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<string>();
+  const [deleteError, setDeleteError] = useState('');
+  const [deleting, setDeleting] = useState(false);
   const [delivery, setDelivery] = useState<FeedbackDelivery>();
   const [checking, setChecking] = useState(true);
   const [networkError, setNetworkError] = useState('');
@@ -125,9 +128,16 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
   const input = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const previewTitle = useRef<HTMLHeadingElement>(null);
+  const deleteDialog = useRef<HTMLDialogElement>(null);
+  const deletingRef = useRef(false);
+  const returnFocus = useRef(false);
   const draftsRef = useRef(drafts);
   const adding = useRef(Promise.resolve());
   const alive = useRef(true);
+  const previewRef = useRef(preview);
+  const openedRef = useRef(opened);
+  previewRef.current = preview;
+  openedRef.current = opened;
   const id = useId();
   useEffect(() => () => { alive.current = false; }, []);
   useEffect(() => {
@@ -142,16 +152,16 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
     let active = true;
     setImageLoadError('');
     void api.images(feedbackId).then(async files => {
-      if (!active) return;
+      if (!active || previewRef.current?.payload.feedbackId !== feedbackId) return;
       const images = await Promise.all(attachments.map(async item => {
         const file = files.find(entry => entry.name === item.name);
         if (!file) return { key: item.name, name: item.name, label: item.label || item.name };
         return { key: item.name, name: item.name, label: item.label || item.name, url: await imageUrl(file.data, file.type) };
       }));
-      if (!active) return;
+      if (!active || previewRef.current?.payload.feedbackId !== feedbackId) return;
       setOpened({ id: feedbackId, images });
       if (images.some(item => !item.url)) setImageLoadError('无法读取已保存的图片。');
-    }, () => { if (active) setImageLoadError('无法读取已保存的图片。'); });
+    }, () => { if (active && previewRef.current?.payload.feedbackId === feedbackId) setImageLoadError('无法读取已保存的图片。'); });
     return () => { active = false; };
   }, [api, preview?.payload.feedbackId, preview?.attachments]);
   async function checkDelivery(force = false) {
@@ -176,6 +186,12 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
     };
   }, [api]);
   useEffect(() => { if (preview) previewTitle.current?.focus(); }, [preview?.payload.feedbackId]);
+  useEffect(() => {
+    if (!preview && returnFocus.current) {
+      returnFocus.current = false;
+      input.current?.focus();
+    }
+  }, [preview]);
   function remember(images: FeedbackImageDraft[]) {
     draftsRef.current = images;
     setDrafts(images);
@@ -217,6 +233,62 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
     if (!images) return;
     event.preventDefault();
     await addFiles(images, 'paste');
+  }
+  function askDelete(target: string) {
+    setDeleteError('');
+    setPendingDelete(target);
+    const dialog = deleteDialog.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }
+  function finishRemoved(target: string) {
+    if (openedRef.current?.id === target) {
+      openedRef.current = undefined;
+      setOpened(undefined);
+    }
+    if (previewRef.current?.payload.feedbackId === target) {
+      previewRef.current = undefined;
+      returnFocus.current = true;
+      setPreview(undefined);
+    }
+  }
+  async function confirmDelete() {
+    const target = pendingDelete;
+    if (!target || deletingRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await api.remove(target);
+      if (!alive.current) return;
+      let next: FeedbackRecord[] | undefined;
+      try { next = await api.list(); } catch { next = undefined; }
+      if (!alive.current) return;
+      if (next?.some(item => item.payload.feedbackId === target)) {
+        setHistory(next);
+        setDeleteError('无法删除本机反馈，记录仍保留。');
+        return;
+      }
+      setHistory(current => next ?? current?.filter(item => item.payload.feedbackId !== target));
+      finishRemoved(target);
+      if (deleteDialog.current?.open) deleteDialog.current.close();
+    } catch (cause) {
+      if (!alive.current) return;
+      const message = cause instanceof Error && cause.message ? cause.message : '无法删除本机反馈，请重试。';
+      let next: FeedbackRecord[] | undefined;
+      try { next = await api.list(); } catch { next = undefined; }
+      if (!alive.current) return;
+      if (next) setHistory(next);
+      if (next && !next.some(item => item.payload.feedbackId === target)) {
+        finishRemoved(target);
+        setError(message);
+        if (deleteDialog.current?.open) deleteDialog.current.close();
+        return;
+      }
+      setDeleteError(message);
+    } finally {
+      deletingRef.current = false;
+      if (alive.current) setDeleting(false);
+    }
   }
   async function act(action: () => Promise<void>) {
     if (gate.current) return;
@@ -315,6 +387,7 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
           setNotice(result.opened ? `摘要已复制，请在 WeLink 中发给 ${delivery?.receiver ?? preview.handoff?.receiver}，并附上下载文件夹中的反馈包。`
             : `摘要已复制。请手动打开 WeLink 发给 ${delivery?.receiver ?? preview.handoff?.receiver}，并附上反馈包。`);
         })}>复制摘要并打开 WeLink</button>}
+        <button type="button" disabled={busy || deleting} onClick={() => askDelete(preview.payload.feedbackId)}>删除本条反馈</button>
         <button type="button" className="feedback-primary" disabled={busy || checking || preview.status === 'failed' || preview.status === 'local' && !handedOff && (!channel || channel === 'unavailable' || welink && !delivery?.cliAvailable)} onClick={() => void act(async () => {
           try { await update(await (uploadImages || pending && !handedOff ? api.send(preview.payload.feedbackId, channel!) : api.refresh(preview.payload.feedbackId))); }
           finally { await checkDelivery(); }
@@ -325,11 +398,31 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
     </div>}
     {error && <p role="alert" className="feedback-error">{error}</p>}
     {notice && <p role="status" className="feedback-notice">{notice}</p>}
+    <dialog ref={deleteDialog} className="settings-confirm-dialog" role="alertdialog"
+      aria-labelledby={`${id}-delete-title`} aria-describedby={`${id}-delete-description`}
+      onCancel={event => { if (deletingRef.current) event.preventDefault(); }}
+      onClose={() => { setPendingDelete(undefined); setDeleteError(''); }}>
+      <h3 id={`${id}-delete-title`}>删除本机反馈记录？</h3>
+      <p id={`${id}-delete-description`}>只会从这台设备移除这条反馈记录，以及应用数据目录中这条反馈的图片。不会撤回已经提交到反馈服务的报告，也不会撤回已经发出的摘要，并且不会自动删除此前保存到下载文件夹的反馈包。</p>
+      {deleteError && <p className="feedback-error" role="alert">{deleteError}</p>}
+      <div className="settings-confirm-actions">
+        <button type="button" disabled={deleting} onClick={() => deleteDialog.current?.close()}>取消</button>
+        <button type="button" className="settings-confirm" disabled={deleting} onClick={() => void confirmDelete()}>{deleting ? '正在删除…' : '删除'}</button>
+      </div>
+    </dialog>
     <details className="feedback-history"><summary>我的反馈{history ? `（${history.length}）` : ''}</summary>
       {history === undefined ? <p role="status">正在读取本机记录…</p> : !history.length ? <p className="feedback-muted">还没有反馈记录。</p> :
-        <ul>{history.map(record => <li key={record.payload.feedbackId}><button type="button" disabled={busy} onClick={() => { setError(''); setNotice(''); setPreview(record); }}>
-          <span>{record.payload.description.split('\n')[0]}</span><small>{new Date(record.createdAt).toLocaleString('zh-CN')} · {feedbackStatus(record)}</small>
-        </button></li>)}</ul>}
+        <ul>{history.map(record => {
+          const title = record.payload.description.split('\n')[0];
+          return <li key={record.payload.feedbackId}>
+            <div className="feedback-history-row">
+              <button type="button" className="feedback-history-open" disabled={busy || deleting} onClick={() => { setError(''); setNotice(''); setPreview(record); }}>
+                <span>{title}</span><small>{new Date(record.createdAt).toLocaleString('zh-CN')} · {feedbackStatus(record)}</small>
+              </button>
+              <button type="button" className="feedback-history-delete" disabled={busy || deleting} onClick={() => askDelete(record.payload.feedbackId)}>删除</button>
+            </div>
+          </li>;
+        })}</ul>}
     </details>
   </section>;
 }

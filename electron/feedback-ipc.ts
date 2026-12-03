@@ -18,6 +18,7 @@ export function registerFeedbackIpc(product: FeedbackProduct, contents: () => We
   const methods = {
     prepare: (description: string, page: string, images?: unknown) => getService().prepare(description, page, images),
     list: () => getService().list(),
+    remove: (id: string) => getService().remove(id),
     images: (id: string) => getService().images(id),
     delivery: (force = false) => network.read(force === true),
     setMode: (mode: unknown) => network.setMode(mode),

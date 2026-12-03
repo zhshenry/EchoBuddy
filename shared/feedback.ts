@@ -39,6 +39,7 @@ export function feedbackPackageFilename(product: string, feedbackId: string, ima
 export interface FeedbackBridge {
   prepare(description: string, page: string, images?: FeedbackImageUpload[]): Promise<FeedbackRecord>;
   list(): Promise<FeedbackRecord[]>;
+  remove(id: string): Promise<void>;
   images(id: string): Promise<FeedbackImageContent[]>;
   delivery(force?: boolean): Promise<FeedbackDelivery>;
   setMode(mode: FeedbackMode): Promise<FeedbackDelivery>;
