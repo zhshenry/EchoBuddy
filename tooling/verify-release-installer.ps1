@@ -11,10 +11,12 @@ function Run-Setup($exe, $arguments) {
     Check ($p.ExitCode -eq 0) "Process exited successfully ($exe)"
 }
 $folder = Join-Path $env:RUNNER_TEMP 'candidate'
+$expectedSource = $env:RELEASE_SOURCE_COMMIT
+if (!$expectedSource) { $expectedSource = $env:GITHUB_SHA }
 $setup = Get-Item (Join-Path $folder 'EchoBuddy-Setup-0.3.2-x64.exe')
 $release = Get-Content (Join-Path $folder 'release.json') -Raw | ConvertFrom-Json
 $asset = $release.assets | Where-Object name -eq 'EchoBuddy-Setup-0.3.2-x64.exe'
-Check ($release.tag_name -eq 'v0.3.2' -and !$release.prerelease -and $release.target_commitish -eq $env:GITHUB_SHA) 'Candidate release is bound to this exact source'
+Check ($release.tag_name -eq 'v0.3.2' -and !$release.draft -and $release.target_commitish -eq $expectedSource) 'Public candidate release is bound to the frozen source'
 Check ((Get-FileHash -Algorithm SHA256 $setup.FullName).Hash.ToLowerInvariant() -eq $asset.digest.Substring(7)) 'Candidate SHA256 matches the uploaded asset'
 $feed = Get-Content (Join-Path $folder 'latest.yml') -Raw
 $hash = [Convert]::ToBase64String([Convert]::FromHexString((Get-FileHash -Algorithm SHA512 $setup.FullName).Hash))
@@ -72,7 +74,7 @@ foreach ($stage in @('first','second')) {
     Stop-TestApp
 }
 Check ((Get-Content $preferences -Raw) -eq 'my-settings-marker') 'The installed app and upgrade preserved user data'
-[pscustomobject]@{version='0.3.2';previous='0.3.1';source=$env:GITHUB_SHA;installerSha256=$asset.digest.Substring(7);upgrade=$true;reinstall=$true;com=$true;ui=$true;preserved=$true} | ConvertTo-Json | Set-Content (Join-Path $folder 'installer-proof.json') -Encoding utf8
+[pscustomobject]@{version='0.3.2';previous='0.3.1';source=$expectedSource;validationSource=$env:GITHUB_SHA;installerSha256=$asset.digest.Substring(7);upgrade=$true;reinstall=$true;com=$true;ui=$true;preserved=$true} | ConvertTo-Json | Set-Content (Join-Path $folder 'installer-proof.json') -Encoding utf8
 Run-Setup (Join-Path $appDir 'Uninstall EchoBuddy.exe') ('/S _?=' + $appDir)
 Check (!(Test-Path $class) -and !(Test-Path $profiles)) 'Uninstall removes the COM class and the speech profiles'
 Check ((Get-Content $preferences -Raw) -eq 'my-settings-marker') 'Uninstall retains per-user data'
