@@ -34,6 +34,14 @@ async function connect(target) {
     return result.result.value;
   } };
 }
+if (stage === 'quit') {
+  const target = await until(async () => (await fetch('http://127.0.0.1:20321/json/list').then(response => response.json()))[0]);
+  const main = await connect(target);
+  assert.equal(await main.evaluate('typeof process.mainModule.require'), 'function');
+  await main.evaluate('setTimeout(() => process.mainModule.require("electron").app.quit(), 200); true');
+  main.close();
+  process.exit(0);
+}
 const overlayTarget = await until(async () => (await targets()).find(target => target.type === 'page' && target.url.startsWith('echobuddy://app/index.html') && !target.url.includes('view=')));
 const overlay = await connect(overlayTarget);
 await until(() => overlay.evaluate('typeof window.echoBuddy === "object"'));

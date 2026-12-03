@@ -60,13 +60,14 @@ function Stop-TestApp {
     $processes = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'EchoBuddy.exe' -and $_.ExecutablePath -eq (Join-Path $appDir 'EchoBuddy.exe') -and $_.CommandLine -notmatch '--type=' })
     foreach ($process in $processes) {
         $running = Get-Process -Id $process.ProcessId
-        & taskkill.exe /PID $process.ProcessId
+        & node (Join-Path $env:GITHUB_WORKSPACE 'tooling/verify-installed-ui.mjs') 'quit' $folder
+        Check ($LASTEXITCODE -eq 0) 'The test requests the normal tray quit action'
         Check ($running.WaitForExit(8000)) 'Installed app exits normally'
     }
 }
 Stop-TestApp
 foreach ($stage in @('first','second')) {
-    Start-Process -FilePath (Join-Path $appDir 'EchoBuddy.exe') -ArgumentList '--remote-debugging-port=20320' -WindowStyle Hidden | Out-Null
+    Start-Process -FilePath (Join-Path $appDir 'EchoBuddy.exe') -ArgumentList @('--remote-debugging-port=20320', '--inspect=127.0.0.1:20321') -WindowStyle Hidden | Out-Null
     & node (Join-Path $env:GITHUB_WORKSPACE 'tooling/verify-installed-ui.mjs') $stage $folder
     Check ($LASTEXITCODE -eq 0) "Installed UI and BETA preferences ($stage)"
     $saved = Get-Content (Join-Path $env:APPDATA 'EchoBuddy/settings.json') -Raw | ConvertFrom-Json
