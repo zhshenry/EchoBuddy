@@ -2,42 +2,86 @@ import type { AppUpdater } from 'electron-updater';
 import type { UpdateStatus } from '../shared/desktop';
 
 export const releasesUrl = 'https://github.com/zhshenry/EchoBuddy/releases';
-type UpdateDriver = Pick<AppUpdater, 'on' | 'checkForUpdates' | 'quitAndInstall' | 'autoDownload' | 'autoInstallOnAppQuit'>;
+type UpdateDriver = Pick<AppUpdater, 'on' | 'checkForUpdates' | 'quitAndInstall' | 'autoDownload' | 'autoInstallOnAppQuit' | 'allowPrerelease' | 'allowDowngrade'>;
 
 // Mirrors the OnoSan updater. The main process owns both the download status and the install guard.
 export class AppUpdates {
   private state: UpdateStatus;
   private installing = false;
+  private revision = 0;
+  private activeRevision = 0;
+  private request?: Promise<void>;
+  private cancelDownload?: () => void;
+  private recheck = false;
 
   constructor(
     current: string, private readonly driver: UpdateDriver | null,
     private readonly publish: (state: UpdateStatus) => void,
     private readonly blocksInstall: () => boolean,
+    allowPrerelease = false,
   ) {
-    this.state = { current, enabled: !!driver, phase: 'idle', version: '', progress: 0,
+    this.state = { current, enabled: !!driver, allowPrerelease, phase: 'idle', version: '', progress: 0,
       message: driver ? '启动后自动检查，每 4 小时检查一次。' : '' };
     if (!driver) return;
     driver.autoDownload = true;
     driver.autoInstallOnAppQuit = false;
-    driver.on('checking-for-update', () => this.set({ phase: 'checking', message: '正在检查更新…' }));
-    driver.on('update-not-available', () => this.set({ phase: 'latest', version: '', progress: 0, message: '当前已是最新版本。' }));
-    driver.on('update-available', info => this.set({ phase: 'downloading', version: info.version, progress: 0, message: `v${info.version} 正在后台下载` }));
-    driver.on('download-progress', progress => this.set({ progress: Math.max(0, Math.min(100, Math.floor(progress.percent))) }));
-    driver.on('update-downloaded', info => this.set({ phase: 'ready', version: info.version, progress: 100, message: `v${info.version} 已下载` }));
-    driver.on('error', error => this.fail(error));
+    this.configure();
+    const accept = (changes: Partial<UpdateStatus>) => { if (this.activeRevision === this.revision) this.set(changes); };
+    driver.on('checking-for-update', () => accept({ phase: 'checking', message: '正在检查更新…' }));
+    driver.on('update-not-available', () => accept({ phase: 'latest', version: '', progress: 0, message: '当前已是最新版本。' }));
+    driver.on('update-available', info => accept({ phase: 'downloading', version: info.version, progress: 0, message: `v${info.version} 正在后台下载` }));
+    driver.on('download-progress', progress => accept({ progress: Math.max(0, Math.min(100, Math.floor(progress.percent))) }));
+    driver.on('update-downloaded', info => accept({ phase: 'ready', version: info.version, progress: 100, message: `v${info.version} 已下载` }));
+    driver.on('error', error => { if (this.activeRevision === this.revision) this.fail(error); });
   }
 
   snapshot(): UpdateStatus { return this.state; }
   isInstalling(): boolean { return this.installing; }
 
-  async check(): Promise<void> {
-    if (!this.driver || this.installing || ['checking', 'downloading', 'ready'].includes(this.state.phase)) return;
+  setAllowPrerelease(value: boolean): boolean {
+    if (this.installing) return false;
+    if (value === this.state.allowPrerelease) return true;
+    this.revision++;
+    this.state = { ...this.state, allowPrerelease: value };
+    this.configure();
+    this.cancelDownload?.();
+    this.set({ phase: 'idle', version: '', progress: 0, message: '' });
+    this.recheck = true;
+    void this.check();
+    return true;
+  }
+
+  check(): Promise<void> {
+    if (!this.driver || this.installing) return Promise.resolve();
+    if (this.request) return this.request;
+    if (['checking', 'downloading', 'ready'].includes(this.state.phase)) return Promise.resolve();
+    this.recheck = false;
+    this.activeRevision = this.revision;
+    this.request = this.checkCurrent(this.revision).finally(() => {
+      this.request = undefined;
+      this.cancelDownload = undefined;
+      if (this.recheck) void this.check();
+    });
+    return this.request;
+  }
+
+  private configure(): void {
+    if (!this.driver) return;
+    this.driver.allowPrerelease = this.state.allowPrerelease;
+    this.driver.allowDowngrade = false;
+  }
+
+  private async checkCurrent(revision: number): Promise<void> {
     this.set({ phase: 'checking', progress: 0, message: '正在检查更新…' });
     try {
-      const result = await this.driver.checkForUpdates();
+      const result = await this.driver!.checkForUpdates();
+      this.cancelDownload = () => result?.cancellationToken?.cancel();
+      if (revision !== this.revision) this.cancelDownload();
+      await result?.downloadPromise;
+      if (revision !== this.revision) return;
       if (!result && this.state.phase === 'checking') this.set({ phase: 'idle', message: '暂时无法检查更新。' });
     }
-    catch (error) { this.fail(error); }
+    catch (error) { if (revision === this.revision) this.fail(error); }
   }
 
   install(): boolean {

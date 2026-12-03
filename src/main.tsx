@@ -23,7 +23,7 @@ const initial: DesktopSnapshot = {
     avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, shortcutActive: { dictation: true, meeting: true },
     recordingMode: 'dictation', writeTiming: 'sentence', meetingSources: ['microphone'], languages: [...RECOGNITION_LANGUAGES], dockOnEdge: true,
   },
-  update: { current: '', enabled: false, phase: 'idle', message: '', progress: 0, version: '' },
+  update: { current: '', enabled: false, allowPrerelease: false, phase: 'idle', message: '', progress: 0, version: '' },
   dock: null,
 };
 const phaseText = { idle: '待机', preparing: '正在打开麦克风', recording: '录音中', finishing: '正在转写' };

@@ -55,6 +55,7 @@ export interface Preferences {
 
 export interface UpdateStatus {
   enabled: boolean;
+  allowPrerelease: boolean;
   current: string;
   phase: 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error';
   version: string;
@@ -124,6 +125,7 @@ export interface DesktopBridge {
   beginShortcut(mode: RecordingMode): Promise<boolean>;
   finishShortcut(shortcut?: string): Promise<string | null>;
   checkUpdate(): Promise<void>;
+  setPrereleaseUpdates(value: boolean): Promise<boolean>;
   installUpdate(): Promise<boolean>;
   releases(): Promise<void>;
   onDictation(handle: (state: DictationState) => void): () => void;

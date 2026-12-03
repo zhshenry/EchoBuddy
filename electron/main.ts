@@ -288,7 +288,7 @@ async function start() {
   let editing: RecordingMode | null = null;
   const updateEnabled = app.isPackaged && existsSync(join(process.resourcesPath, 'app-update.yml'));
   const updates = new AppUpdates(app.getVersion(), updateEnabled ? autoUpdater : null, value => say('update:state', value),
-    () => editing !== null || speaker.active || meeting.active || dictation.blocksInstall());
+    () => editing !== null || speaker.active || meeting.active || dictation.blocksInstall(), saved.allowPrerelease);
 
   const shortcutActive: Preferences['shortcutActive'] = { dictation: false, meeting: false };
   let quitting = false;
@@ -519,6 +519,14 @@ async function start() {
   }, 'settings');
   handle('preferences:finish-shortcut', finishShortcut, 'settings');
   handle('update:check', () => updates.check(), 'both');
+  handle('update:prerelease', (value: unknown) => {
+    if (typeof value !== 'boolean' || updates.isInstalling()) return false;
+    if (value === saved.allowPrerelease) return true;
+    const previous = saved.allowPrerelease;
+    saved.allowPrerelease = value;
+    if (!persist()) { saved.allowPrerelease = previous; return false; }
+    return updates.setAllowPrerelease(value);
+  }, 'settings');
   handle('update:install', () => updates.install(), 'both');
   handle('update:releases', () => shell.openExternal(releasesUrl), 'settings');
 
