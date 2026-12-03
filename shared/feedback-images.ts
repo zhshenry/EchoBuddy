@@ -1,9 +1,9 @@
-import type { FeedbackImageType } from './feedback';
+import type { FeedbackImageType, FeedbackRecord } from './feedback';
 
 export const feedbackImageLimit = 5;
 export const feedbackImageBytes = 5 * 1024 * 1024;
-export const feedbackOnlineImageNote = '图片已保存在本机反馈中，并会写入反馈包。当前在线通道只提交文字和诊断，不传送图片。可改为内网转交，或先保存反馈包。';
-export const feedbackOnlineImageDraftNote = '所选图片会写入反馈包。当前在线通道只提交文字和诊断，不传送图片。可改为内网转交，或先保存反馈包。';
+export const feedbackOnlineImageNote = '确认发送时，图片会与反馈一并上传到服务器，并展示在私有反馈 Issue 中。服务器保留 30 天，到期自动清理，本机图片与反馈包仍可使用。';
+export const feedbackOnlineImageDraftNote = feedbackOnlineImageNote;
 export const feedbackWelinkImageNote = '图片在反馈包内。发给维护人的摘要只写附件数量和文件名，不包含图片本身。';
 export const feedbackLocalImageNote = '图片会保存在本机反馈包中。';
 
@@ -133,9 +133,14 @@ export function removeFeedbackImage(images: readonly FeedbackImageDraft[], key: 
   return indexFeedbackImages(images.filter(item => item.key !== key));
 }
 
-export function feedbackImageTransportNote(channel: 'online' | 'welink' | 'unavailable' | undefined, count: number, saved: boolean): string {
+export function feedbackImageTransportNote(channel: 'online' | 'welink' | 'unavailable' | undefined, count: number, saved: boolean, images?: FeedbackRecord['images']): string {
   if (count < 1) return '';
-  if (channel === 'online') return saved ? feedbackOnlineImageNote : feedbackOnlineImageDraftNote;
+  if (channel === 'online') {
+    if (images?.status === 'expired') return '服务器图片已到期清理。本机图片与反馈包仍可使用。';
+    if (images?.status === 'failed') return '服务器已接收图片，转交到 Issue 失败，请保留本机反馈包供维护人核对。';
+    if (images) return `图片已上传${images.status === 'pending' ? '，正在转交到 Issue' : '并已转交到 Issue'}。服务器保留至 ${new Date(images.expiresAt).toLocaleString('zh-CN')}，到期自动清理。`;
+    return saved ? feedbackOnlineImageNote : feedbackOnlineImageDraftNote;
+  }
   if (channel === 'welink') return feedbackWelinkImageNote;
   return feedbackLocalImageNote;
 }

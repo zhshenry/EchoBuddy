@@ -158,19 +158,27 @@ test('the feedback package contains the JSON and image files and history can reo
   assert.equal(service.packageFile(plain.payload.feedbackId).name.endsWith('.json'), true);
 });
 
-test('the online channel posts JSON only and tells the user that images stay in the package', async t => {
+test('the online channel sends the chosen image bytes and records the server attachment receipt', async t => {
   const path = directory(t);
   let body = '';
+  let postedImage = Buffer.alloc(0);
   let posts = 0;
   let id = '';
   const service = new FeedbackService(path, 'echobuddy', '0.2.8', async (url, init) => {
     posts++;
-    assert.equal(url, FEEDBACK_ORIGIN + '/api/feedback');
+    assert.equal(url, FEEDBACK_ORIGIN + '/api/feedback/with-images');
     assert.equal(init?.method, 'POST');
-    const headers = init?.headers as Record<string, string>;
-    assert.equal(headers['Content-Type'], 'application/json');
-    body = String(init?.body);
-    return Response.json({ feedbackId: id, status: 'submitted' });
+    assert.equal(init?.headers, undefined);
+    const form = init?.body as FormData;
+    body = String(form.get('feedback'));
+    const images = form.getAll('images') as File[];
+    assert.equal(images.length, 1);
+    assert.equal(images[0].name, '01-shot.png');
+    assert.equal(images[0].type, 'image/png');
+    postedImage = Buffer.from(await images[0].arrayBuffer());
+    return Response.json({ feedbackId: id, status: 'submitted', images: {
+      count: 1, status: 'submitted', expiresAt: '2027-01-02T00:00:00.000Z',
+    } });
   });
   const record = service.prepare('在线只发文字', 'settings-feedback', [{ name: 'shot.png', source: 'file', data: png }]);
   id = record.payload.feedbackId;
@@ -181,11 +189,13 @@ test('the online channel posts JSON only and tells the user that images stay in 
   assert.equal(body.includes(png.toString('base64')), false);
   assert.equal(Buffer.byteLength(body), Buffer.byteLength(JSON.stringify(record.payload)));
   assert.equal(sent.status, 'submitted');
+  assert.equal(sent.images?.status, 'submitted');
+  assert.deepEqual(postedImage, png);
   assert.deepEqual(service.images(id)[0].data, png);
   assert.equal(feedbackImageTransportNote('online', 1, true), feedbackOnlineImageNote);
-  assert.match(feedbackOnlineImageNote, /当前在线通道只提交文字和诊断，不传送图片/);
-  assert.match(feedbackOnlineImageNote, /可改为内网转交，或先保存反馈包/);
-  assert.match(feedbackImageTransportNote('online', 1, false), /所选图片会写入反馈包/);
+  assert.match(feedbackOnlineImageNote, /私有反馈 Issue/);
+  assert.match(feedbackOnlineImageNote, /30 天，到期自动清理/);
+  assert.match(feedbackImageTransportNote('online', 1, true, sent.images), /已转交到 Issue/);
   assert.match(feedbackImageTransportNote('welink', 1, true), /摘要只写附件数量和文件名/);
   assert.equal(feedbackImageTransportNote('online', 0, true), '');
   const summary = feedbackSummary(record.payload, 'z00545972', record.attachments);
@@ -193,7 +203,49 @@ test('the online channel posts JSON only and tells the user that images stay in 
   assert.equal(summary.includes(png.toString('base64')), false);
 });
 
-test('the feedback page shows an empty attachment area, removable thumbnails, errors and the online warning beside the network capsules', () => {
+test('lost image receipts are reconciled without uploading twice and missing attachment receipts cannot mark images delivered', async t => {
+  const path = directory(t);
+  let id = '', posts = 0, seen = false;
+  const images = { count: 1, status: 'pending', expiresAt: '2027-01-02T00:00:00.000Z' };
+  const request = async (_url: unknown, init?: RequestInit) => {
+    if (init?.method === 'POST') { posts++; seen = true; throw Error('receipt lost'); }
+    return Response.json({ feedbackId: id, status: 'pending', ...(seen ? { images } : {}) });
+  };
+  let service = new FeedbackService(path, 'echobuddy', '0.3.0', request as typeof fetch);
+  id = service.prepare('模拟回执丢失', 'settings-feedback', [{ name: 'shot.png', source: 'file', data: png }]).payload.feedbackId;
+  assert.match((await service.send(id)).error!, /暂时无法确认/);
+  service = new FeedbackService(path, 'echobuddy', '0.3.0', request as typeof fetch);
+  assert.equal((await service.send(id)).images?.status, 'pending');
+  assert.equal(posts, 1);
+  assert.deepEqual(service.images(id)[0].data, png);
+});
+
+test('an older text-only submission can explicitly upload its retained images to the same feedback id', async t => {
+  const path = directory(t);
+  const draft = new FeedbackService(path, 'echobuddy', '0.3.0');
+  const record = draft.prepare('旧反馈补图', 'settings-feedback', [{ name: 'shot.png', source: 'file', data: png }]);
+  record.status = 'submitted';
+  writeFileSync(join(path, 'feedback-history.json'), JSON.stringify([record]));
+  let posts = 0;
+  const service = new FeedbackService(path, 'echobuddy', '0.3.0', async (_url, init) => {
+    if (init?.method === 'POST') {
+      posts++;
+      assert.equal(JSON.parse(String((init.body as FormData).get('feedback'))).feedbackId, record.payload.feedbackId);
+      return Response.json({ feedbackId: record.payload.feedbackId, status: 'submitted',
+        images: { count: 1, status: 'submitted', expiresAt: '2027-01-02T00:00:00.000Z' } });
+    }
+    return Response.json({ feedbackId: record.payload.feedbackId, status: 'submitted' });
+  });
+  assert.match((await service.refresh(record.payload.feedbackId)).error!, /图片尚未确认上传/);
+  assert.equal(posts, 0);
+  const sent = await service.send(record.payload.feedbackId);
+  assert.equal(posts, 1);
+  assert.equal(sent.images?.status, 'submitted');
+  assert.equal(sent.error, undefined);
+  assert.match(feedbackImageTransportNote('online', 1, true, { ...sent.images!, status: 'expired' }), /到期清理/);
+});
+
+test('the feedback page shows an empty attachment area, removable thumbnails, errors and the upload retention notice', () => {
   const html = renderToStaticMarkup(createElement(FeedbackAttachmentSection, {
     canEdit: true,
     images: [
@@ -209,7 +261,7 @@ test('the feedback page shows an empty attachment area, removable thumbnails, er
   assert.match(html, /01-截图\.png/);
   assert.match(html, /02-pasted\.png/);
   assert.match(html, /最多 5 张图片，「extra\.png」未添加。/);
-  assert.match(html, /不传送图片/);
+  assert.match(html, /30 天，到期自动清理/);
   assert.match(html, /role="alert"/);
   const api: FeedbackBridge = {
     prepare: async () => { throw new Error('unused'); },

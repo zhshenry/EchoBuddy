@@ -226,10 +226,11 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
   }
   async function update(record: FeedbackRecord) {
     setPreview(record); setHistory(await api.list());
-    if (record.status === 'submitted' || (record.status === 'pending' && !record.error) || record.handoff?.state === 'sent') {
+    if (record.status === 'submitted' && !record.error || (record.status === 'pending' && !record.error) || record.handoff?.state === 'sent') {
       setDescription(''); localStorage.removeItem(key);
       remember([]);
-      setNotice(record.status === 'submitted' ? '反馈已提交，可在下方查看处理状态。' : record.handoff?.state === 'sent'
+      setNotice(record.images?.status === 'pending' ? '服务器已接收反馈和图片，正在转交到 Issue。'
+        : record.status === 'submitted' ? '反馈已提交，可在下方查看处理状态。' : record.handoff?.state === 'sent'
         ? '摘要已发给维护人，请继续把下载文件夹中的完整反馈包发给对方。' : '反馈已接收，正在转交。');
     }
   }
@@ -237,7 +238,8 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
   const channel: FeedbackChannel | undefined = preview && preview.status !== 'local' ? 'online' : delivery?.channel;
   const handedOff = !!preview?.handoff && preview.handoff.state !== 'saved';
   const welink = channel === 'welink';
-  const transport = feedbackImageTransportNote(channel, preview ? preview.attachments?.length ?? 0 : drafts.length, !!preview);
+  const transport = feedbackImageTransportNote(channel, preview ? preview.attachments?.length ?? 0 : drafts.length, !!preview, preview?.images);
+  const uploadImages = channel === 'online' && !!preview?.attachments?.length && !preview.images && preview.status !== 'local';
   const routing = <div className="feedback-routing">
       <div className="feedback-route-controls">
         <label htmlFor={`${id}-mode`}>反馈方式</label>
@@ -314,10 +316,10 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
             : `摘要已复制。请手动打开 WeLink 发给 ${delivery?.receiver ?? preview.handoff?.receiver}，并附上反馈包。`);
         })}>复制摘要并打开 WeLink</button>}
         <button type="button" className="feedback-primary" disabled={busy || checking || preview.status === 'failed' || preview.status === 'local' && !handedOff && (!channel || channel === 'unavailable' || welink && !delivery?.cliAvailable)} onClick={() => void act(async () => {
-          try { await update(await (pending && !handedOff ? api.send(preview.payload.feedbackId, channel!) : api.refresh(preview.payload.feedbackId))); }
+          try { await update(await (uploadImages || pending && !handedOff ? api.send(preview.payload.feedbackId, channel!) : api.refresh(preview.payload.feedbackId))); }
           finally { await checkDelivery(); }
         })}>
-          {busy ? '处理中…' : handedOff || !pending ? '查询处理状态' : welink ? '确认发送摘要' : preview.status === 'local' ? '确认发送' : '重试发送 / 查询'}
+          {busy ? '处理中…' : uploadImages ? '补传图片' : handedOff || !pending ? '查询处理状态' : welink ? '确认发送摘要' : preview.status === 'local' ? '确认发送' : '重试发送 / 查询'}
         </button>
       </div>
     </div>}

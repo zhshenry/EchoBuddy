@@ -30,6 +30,7 @@ export type FeedbackRecord = {
   fixVersion?: string;
   error?: string;
   attachments?: FeedbackAttachment[];
+  images?: { count: number; status: 'pending' | 'submitted' | 'expired' | 'failed'; expiresAt: string };
   handoff?: { state: 'saved' | 'sending' | 'sent' | 'unconfirmed'; receiver: string; packagePath: string; error?: string; sentParts?: number; totalParts?: number };
 };
 export function feedbackPackageFilename(product: string, feedbackId: string, imageCount: number): string {
@@ -66,6 +67,9 @@ export function feedbackStatus(record: FeedbackRecord): string {
   if (record.status === 'local') return '本机保存，待发送';
   if (record.status === 'pending') return record.error ? '等待重试' : '已接收，等待转交';
   if (record.status === 'failed') return '转交失败';
+  if (record.attachments?.length && !record.images) return '反馈已提交，图片待上传';
+  if (record.images?.status === 'pending') return '反馈已提交，图片转交中';
+  if (record.images?.status === 'failed') return '反馈已提交，图片转交失败';
   if (record.progress === 'resolved' && record.fixVersion) return `已解决 · ${record.fixVersion}`;
   if (record.progress === 'in-progress') return '处理中';
   if (record.progress === 'waiting-release') return '待发布';

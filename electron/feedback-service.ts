@@ -205,13 +205,24 @@ export class FeedbackService {
           record.error = '尚未查询到维护人转交的反馈，反馈包仍保存在本机。';
           return this.save(record);
         }
-        if (response.status !== 404 || !send) return await this.accept(record, response);
+        if (response.status !== 404 || !send) {
+          record = await this.accept(record, response);
+          if (!send || !response.ok || record.status === 'failed' || !record.attachments?.length || record.images) return record;
+        }
       } else if (!send) return record;
-      record.status = 'pending'; record.error = undefined;
+      if (record.status !== 'submitted') record.status = 'pending';
+      record.error = undefined;
       this.save(record);
-      // Image bytes are not part of this JSON body. The intake has no attachment contract, and the body stays under the existing limit.
-      response = await this.request(FEEDBACK_ORIGIN + '/api/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(record.payload), signal: AbortSignal.timeout(25000), redirect: 'error' });
+      if (record.attachments?.length) {
+        const form = new FormData();
+        form.set('feedback', JSON.stringify(record.payload));
+        for (const image of this.images(id)) form.append('images', new Blob([new Uint8Array(image.data)], { type: image.type }), image.name);
+        response = await this.request(FEEDBACK_ORIGIN + '/api/feedback/with-images', { method: 'POST', body: form,
+          signal: AbortSignal.timeout(120000), redirect: 'error' });
+      } else {
+        response = await this.request(FEEDBACK_ORIGIN + '/api/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(record.payload), signal: AbortSignal.timeout(25000), redirect: 'error' });
+      }
       return await this.accept(record, response);
     } catch {
       record.error = send ? '暂时无法确认送达。反馈已保存在本机，可重试或保存反馈包。'
@@ -221,15 +232,27 @@ export class FeedbackService {
   }
   private async accept(record: FeedbackRecord, response: Response): Promise<FeedbackRecord> {
     if (![200, 202].includes(response.status)) {
-      record.error = response.status === 429 ? '提交次数较多，请稍后重试。' : response.status === 409 ? '反馈编号与服务器记录不一致，请保留反馈包交给维护人。' : '暂时无法确认送达，可稍后重试或保存反馈包。';
+      record.error = response.status === 429 ? '提交次数较多，请稍后重试。'
+        : response.status === 409 ? '反馈编号或图片与服务器记录不一致，请保留反馈包交给维护人。'
+          : response.status === 413 ? '图片附件超过服务器接收限制，请保存反馈包交给维护人。'
+            : response.status === 507 ? '服务器图片存储暂满，请稍后重试或保存反馈包。'
+              : '暂时无法确认送达，可稍后重试或保存反馈包。';
       return this.save(record);
     }
     const receipt: unknown = await response.json();
     if (!receipt || typeof receipt !== 'object') throw new Error('Invalid receipt');
     const value = receipt as Record<string, unknown>;
     if (value.feedbackId !== record.payload.feedbackId || !['pending', 'submitted', 'failed'].includes(String(value.status))) throw new Error('Invalid receipt');
+    if (value.images !== undefined) {
+      const images = value.images as Record<string, unknown>;
+      if (!images || typeof images !== 'object' || !Number.isInteger(images.count) || Number(images.count) < 1 || Number(images.count) > 5 ||
+          !['pending', 'submitted', 'expired', 'failed'].includes(String(images.status)) || typeof images.expiresAt !== 'string' ||
+          !Number.isFinite(Date.parse(images.expiresAt)) || record.attachments?.length !== images.count) throw new Error('Invalid image receipt');
+      record.images = { count: Number(images.count), status: images.status as NonNullable<FeedbackRecord['images']>['status'], expiresAt: images.expiresAt };
+    }
     record.status = value.status as FeedbackRecord['status'];
     record.error = value.status === 'failed' ? '接收端未能转交，请保存反馈包交给维护人。' : undefined;
+    if (record.attachments?.length && !record.images) record.error = '文字反馈已接收，图片尚未确认上传。可点「补传图片」继续发送到同一条反馈。';
     record.progress = ['received', 'in-progress', 'waiting-release', 'resolved', 'closed'].includes(String(value.progress)) ? value.progress as FeedbackRecord['progress'] : undefined;
     record.fixVersion = typeof value.fixVersion === 'string' && /^[0-9A-Za-z.+_-]{1,80}$/.test(value.fixVersion) ? value.fixVersion : undefined;
     return this.save(record);
