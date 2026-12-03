@@ -47,10 +47,10 @@ async function fixture(t, options = {}) {
       if (args[0] === 'release') { writes.push(args); return ''; }
       const endpoint = args.at(-1);
       if (endpoint.includes('/commits/')) return JSON.stringify({ sha: commit });
+      if (endpoint.endsWith('/releases?per_page=100') && writes.length) return JSON.stringify([[{ tag_name: 'v' + version, draft: true, assets: assets.map(asset => ({ name: asset.name, size: asset.size, digest: 'sha256:' + (options.corruptRemote ? '0'.repeat(64) : asset.sha256) })) }]]);
       if (endpoint.endsWith('/releases?per_page=100')) return JSON.stringify([[{ tag_name: 'v0.3.1', draft: false, prerelease: false },
         ...(options.stable ? [{ id: 9, tag_name: 'v0.3.2-rc.2', draft: false, prerelease: true }] : []),
         ...(options.duplicate ? [{ tag_name: 'v' + version, draft: false, prerelease: true }] : [])]]);
-      if (endpoint.includes('/releases/tags/')) return JSON.stringify({ assets: assets.map(asset => ({ name: asset.name, size: asset.size, digest: 'sha256:' + (options.corruptRemote ? '0'.repeat(64) : asset.sha256) })) });
     }
     throw new Error('Unexpected command in isolated test: ' + command + ' ' + args.join(' '));
   };

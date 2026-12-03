@@ -51,8 +51,8 @@ export async function publishRelease({ root, run, stable = false, notes }) {
     '--draft', '--title', `EchoBuddy ${tag}`, '--notes-file', notes, '--latest=false'];
   if (parsed.prerelease) args.push('--prerelease');
   gh(args);
-  const staged = JSON.parse(gh(['api', `repos/${releaseRepository}/releases/tags/${tag}`]));
-  if (staged.assets?.length !== assets.length || assets.some(asset => !staged.assets.some(remote => remote.name === asset.name && remote.size === asset.size && remote.digest === 'sha256:' + asset.sha256))) {
+  const staged = JSON.parse(gh(['api', '--paginate', '--slurp', `repos/${releaseRepository}/releases?per_page=100`])).flat().find(release => release.tag_name === tag && release.draft);
+  if (!staged || staged.assets?.length !== assets.length || assets.some(asset => !staged.assets.some(remote => remote.name === asset.name && remote.size === asset.size && remote.digest === 'sha256:' + asset.sha256))) {
     throw new Error('草稿资产校验失败，未公开发布；请检查草稿，不要覆盖已发布文件。');
   }
   gh(['release', 'edit', tag, '--repo', releaseRepository, '--draft=false', `--prerelease=${parsed.prerelease}`, `--latest=${!parsed.prerelease}`]);
