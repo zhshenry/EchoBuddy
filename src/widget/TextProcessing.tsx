@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { CheckCircle, Copy, Sparkle, WarningCircle, X } from '@phosphor-icons/react';
+import { CheckCircle, Copy, Sparkle, WarningCircle } from '@phosphor-icons/react';
 import type { Preferences } from '../../shared/desktop';
-import type { TextMode, TextResult, TextServiceDraft, TextServiceState, TranslationLanguage } from '../../shared/text-processing';
+import { MODEL_PAGE_DESCRIPTION, MODEL_PROMPT_BODY, MODEL_PROMPT_CONFIGURE, MODEL_PROMPT_ORIGINAL, MODEL_PROMPT_TITLE, TEXT_PROTOCOL_LABELS, TEXT_PROTOCOLS, type TextMode, type TextProtocol, type TextResult, type TextServiceDraft, type TextServiceState, type TranslationLanguage } from '../../shared/text-processing';
 import './text-processing.css';
 
 const desktop = window.echoBuddy;
@@ -31,58 +31,78 @@ export function TextProcessingOptions({ preferences, service, busy, compact = fa
   </>;
 }
 
-export function TextServiceSettings({ service, busy }: { service: TextServiceState; busy: boolean }) {
-  const [open, setOpen] = useState(false);
-  return <section className="settings-section text-service-settings">
-    <div className="text-section-heading"><h2>AI 文字服务（LLM）</h2><button type="button" className="text-soft-button" disabled={busy} onClick={() => setOpen(true)}>配置模型</button></div>
-    <p className="text-service-state"><span className="text-connection" data-connected={service.configured} />{service.configured ? '已配置 · ' + service.model : '尚未配置文字模型'}</p>
-    <p className="text-hint">用于听写整理、文字翻译、选区改稿和会议摘要。</p>
-    <p className="text-hint">使用这些功能时发送必要文字；语音识别和声纹匹配仍在本机完成，录音不发送。</p>
-    {service.message && <p className="text-error" role="status">{service.message}</p>}
-    {open && <TextServiceDialog service={service} busy={busy} onClose={() => setOpen(false)} />}
-  </section>;
-}
-
-function TextServiceDialog({ service, busy, onClose }: { service: TextServiceState; busy: boolean; onClose: () => void }) {
-  const [draft, setDraft] = useState<TextServiceDraft>({ baseUrl: service.baseUrl, model: service.model, apiKey: '' });
+export function ModelSettings({ service, busy }: { service: TextServiceState; busy: boolean }) {
+  const [draft, setDraft] = useState<TextServiceDraft>({ baseUrl: service.baseUrl, model: service.model, protocol: service.protocol, apiKey: '' });
+  const [replacing, setReplacing] = useState(false);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  const keyInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    setDraft({ baseUrl: service.baseUrl, model: service.model, protocol: service.protocol, apiKey: '' });
+    setReplacing(false);
+  }, [service.baseUrl, service.model, service.protocol, service.hasKey]);
+  useEffect(() => { if (replacing) keyInput.current?.focus(); }, [replacing]);
   const locked = busy || testing || saving;
+  const protocol = draft.protocol ?? service.protocol;
   const valid = /^https?:\/\/[^\s/]+/.test(draft.baseUrl.trim()) && !!draft.model.trim();
+  const savedKey = service.hasKey && !draft.clearKey;
+  function edit(patch: Partial<TextServiceDraft>) {
+    setDraft(current => ({ ...current, ...patch }));
+    setStatus(null);
+  }
   async function save(value: TextServiceDraft) {
     setSaving(true); setStatus(null);
-    try { await desktop.text.saveService(value); onClose(); }
+    try { await desktop.text.saveService({ ...value, protocol }); setReplacing(false); }
     catch { setStatus({ ok: false, message: '配置未保存，请检查输入和本机加密存储后重试。' }); }
     finally { setSaving(false); }
   }
   async function test() {
     setTesting(true); setStatus(null);
-    try { setStatus(await desktop.text.testService(draft)); }
+    try { setStatus(await desktop.text.testService({ ...draft, protocol })); }
     catch { setStatus({ ok: false, message: '连接测试未完成，请重试。' }); }
     finally { setTesting(false); }
   }
-  return <dialog ref={dialog} className="text-service-dialog" aria-labelledby="text-service-title"
-    onCancel={event => { if (saving) event.preventDefault(); else onClose(); }}>
-    <header><h2 id="text-service-title">配置文字模型（LLM）</h2><button type="button" aria-label="关闭模型配置" disabled={saving} onClick={onClose}><X size={18} /></button></header>
-    <p className="text-hint">用于整理、翻译、选区改稿和会议摘要，不用于语音识别。支持 Chat Completions 兼容接口。</p>
+  return <section className="settings-section model-settings" aria-labelledby="model-settings-title">
+    <h2 id="model-settings-title">AI 模型</h2>
+    <p className="text-hint model-settings-note">{MODEL_PAGE_DESCRIPTION}</p>
+    <p className="text-service-state"><span className="text-connection" data-connected={service.configured} />{service.configured ? '已配置 · ' + service.model : '尚未配置文字模型'}</p>
+    {service.message && <p className="text-error" role="status">{service.message}</p>}
     <form onSubmit={event => { event.preventDefault(); if (valid && !locked) void save(draft); }}>
+      <label>接口协议<select aria-label="接口协议" disabled={locked} value={protocol}
+        onChange={event => edit({ protocol: event.currentTarget.value as TextProtocol })}>
+        {TEXT_PROTOCOLS.map(item => <option key={item} value={item}>{TEXT_PROTOCOL_LABELS[item]}</option>)}
+      </select></label>
       <label>服务地址<input type="url" required disabled={locked} value={draft.baseUrl} placeholder="https://服务地址/v1"
-        onChange={event => { setDraft({ ...draft, baseUrl: event.currentTarget.value }); setStatus(null); }} /></label>
+        onChange={event => edit({ baseUrl: event.currentTarget.value })} /></label>
       <label>模型名称<input required disabled={locked} value={draft.model} placeholder="填写服务提供的模型名称"
-        onChange={event => { setDraft({ ...draft, model: event.currentTarget.value }); setStatus(null); }} /></label>
-      <label>API 密钥<input type="password" autoComplete="off" disabled={locked} value={draft.apiKey}
-        placeholder={service.hasKey && !draft.clearKey ? '已保存；留空保留现有密钥' : '服务需要认证时填写'}
-        onChange={event => { setDraft({ ...draft, apiKey: event.currentTarget.value, clearKey: false }); setStatus(null); }} /></label>
-      {service.hasKey && <button type="button" className="text-link" disabled={locked} onClick={() => { setDraft({ ...draft, apiKey: '', clearKey: !draft.clearKey }); setStatus(null); }}>{draft.clearKey ? '撤销清除密钥' : '清除已保存的密钥'}</button>}
-      <p className="text-hint">测试会发送一次很小的文字请求，可能产生调用费用。保存配置不会请求模型。</p>
+        onChange={event => edit({ model: event.currentTarget.value })} /></label>
+      <label>API 密钥{savedKey && !replacing
+        ? <span className="model-key-saved">已保存<button type="button" className="text-link" disabled={locked} onClick={() => { setReplacing(true); setStatus(null); }}>替换</button></span>
+        : <input ref={keyInput} type="password" autoComplete="off" disabled={locked} value={draft.apiKey ?? ''}
+          placeholder={savedKey ? '已保存' : '服务需要认证时填写'}
+          onChange={event => edit({ apiKey: event.currentTarget.value, clearKey: false })} />}</label>
+      {service.hasKey && <button type="button" className="text-link" disabled={locked} onClick={() => { edit({ apiKey: '', clearKey: !draft.clearKey }); setReplacing(false); }}>{draft.clearKey ? '撤销清除密钥' : '清除已保存的密钥'}</button>}
       {status && <p role="status" className={status.ok ? 'text-success' : 'text-error'}>{status.message}</p>}
-      <footer>{service.configured && <button type="button" className="text-link" disabled={locked} onClick={() => void save({ baseUrl: '', model: '', clearKey: true })}>移除连接</button>}
+      <div className="model-actions">{service.configured && <button type="button" className="text-link" disabled={locked} onClick={() => void save({ baseUrl: '', model: '', protocol, clearKey: true })}>移除连接</button>}
         <div><button type="button" disabled={locked || !valid} onClick={() => void test()}>{testing ? '正在测试…' : '测试连接'}</button><button type="submit" className="text-soft-button" disabled={locked || !valid}>{saving ? '正在保存…' : '保存'}</button></div>
-      </footer>
+      </div>
     </form>
+  </section>;
+}
+
+export function ModelRequiredDialog({ onConfigure, onOriginal, onDismiss }: { onConfigure: () => void; onOriginal: () => void; onDismiss: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { const current = dialog.current; current?.showModal(); current?.querySelector<HTMLButtonElement>('.settings-confirm')?.focus(); }, []);
+  return <dialog ref={dialog} className="settings-confirm-dialog model-required-dialog" role="alertdialog"
+    aria-labelledby="model-required-title" aria-describedby="model-required-description"
+    onCancel={event => { event.preventDefault(); onDismiss(); }}>
+    <h3 id="model-required-title">{MODEL_PROMPT_TITLE}</h3>
+    <p id="model-required-description">{MODEL_PROMPT_BODY}</p>
+    <div className="settings-confirm-actions">
+      <button type="button" onClick={onOriginal}>{MODEL_PROMPT_ORIGINAL}</button>
+      <button type="button" className="settings-confirm" onClick={onConfigure}>{MODEL_PROMPT_CONFIGURE}</button>
+    </div>
   </dialog>;
 }
 

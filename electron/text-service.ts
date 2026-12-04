@@ -1,15 +1,55 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
-import type { GeneratedTextMode, TextMode, TextServiceDraft, TextServiceState, TranslationLanguage } from '../shared/text-processing';
-import { initialTextService } from '../shared/text-processing';
+import type { GeneratedTextMode, TextMode, TextProtocol, TextServiceDraft, TextServiceState, TranslationLanguage } from '../shared/text-processing';
+import { DEFAULT_TEXT_PROTOCOL, initialTextService, TEXT_PROTOCOLS } from '../shared/text-processing';
 import { recordFeedbackEvent } from './feedback-service';
 
 type Crypto = { encrypt(value: string): Promise<Buffer>; decrypt(value: Buffer): Promise<string> };
 export type ModelMessage = { role: 'system' | 'user'; content: string };
 export type ModelClient = { model: string; cacheKey: string; request(messages: ModelMessage[], signal: AbortSignal, timeoutMs?: number): Promise<string> };
 export type DictationProcessor = { mode: GeneratedTextMode; run(text: string, signal: AbortSignal): Promise<string> };
-type Configuration = { baseUrl: string; model: string; encryptedKey: string };
+type Configuration = { baseUrl: string; model: string; protocol: TextProtocol; encryptedKey: string };
+export const ANTHROPIC_API_VERSION = '2023-06-01';
+const MODEL_MAX_TOKENS = 4096;
+
+export function normalizeProtocol(value: unknown): TextProtocol {
+  if (value === undefined || value === null || value === '') return DEFAULT_TEXT_PROTOCOL;
+  if ((TEXT_PROTOCOLS as readonly unknown[]).includes(value)) return value as TextProtocol;
+  throw new TextServiceError('AI_CONFIG', '文字模型配置无效。');
+}
+
+export function modelEndpoint(baseUrl: string, protocol: TextProtocol): string {
+  const trimmed = baseUrl.replace(/\/+$/, '');
+  const suffix = protocol === 'openai-chat' ? '/chat/completions' : protocol === 'openai-completions' ? '/completions' : '/messages';
+  let pathname = '';
+  try { pathname = new URL(trimmed).pathname.replace(/\/+$/, ''); } catch { pathname = ''; }
+  const present = protocol === 'openai-completions'
+    ? pathname.endsWith('/completions') && !pathname.endsWith('/chat/completions')
+    : pathname.endsWith(suffix);
+  return present ? trimmed : trimmed + suffix;
+}
+
+export function modelPayload(protocol: TextProtocol, model: string, messages: readonly ModelMessage[]): Record<string, unknown> {
+  if (protocol === 'openai-chat') return { model, messages, stream: false, max_tokens: MODEL_MAX_TOKENS };
+  if (protocol === 'openai-completions') {
+    return { model, prompt: messages.map(message => message.content).join('\n\n'), stream: false, max_tokens: MODEL_MAX_TOKENS };
+  }
+  const system = messages.filter(message => message.role === 'system').map(message => message.content).join('\n\n');
+  const user = messages.filter(message => message.role === 'user').map(message => message.content).join('\n\n');
+  return { model, max_tokens: MODEL_MAX_TOKENS, ...(system ? { system } : {}), messages: [{ role: 'user', content: user }] };
+}
+
+export function modelHeaders(protocol: TextProtocol, key: string): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (protocol === 'anthropic-messages') {
+    headers['anthropic-version'] = ANTHROPIC_API_VERSION;
+    if (key) headers['x-api-key'] = key;
+    return headers;
+  }
+  if (key) headers.Authorization = 'Bearer ' + key;
+  return headers;
+}
 
 export class TextServiceError extends Error {
   constructor(readonly code: string, message: string) { super(message); }
@@ -18,26 +58,27 @@ export function textServiceMessage(error: unknown): string {
   return error instanceof TextServiceError ? error.message : '文字模型服务暂不可用，请检查连接后重试。';
 }
 
-export function normalizeTextService(value: unknown): TextServiceDraft {
+export function normalizeTextService(value: unknown): TextServiceDraft & { protocol: TextProtocol } {
   if (!value || typeof value !== 'object') throw new TextServiceError('AI_CONFIG', '请填写服务地址和模型名称。');
   const draft = value as TextServiceDraft;
+  const protocol = normalizeProtocol(draft.protocol);
   if (typeof draft.baseUrl !== 'string' || typeof draft.model !== 'string' ||
       (draft.apiKey !== undefined && typeof draft.apiKey !== 'string') || (draft.clearKey !== undefined && typeof draft.clearKey !== 'boolean')) {
     throw new TextServiceError('AI_CONFIG', '文字模型配置无效。');
   }
   const baseUrl = draft.baseUrl.trim().replace(/\/+$/, ''), model = draft.model.trim(), apiKey = draft.apiKey?.trim();
-  if (!baseUrl && !model && draft.clearKey) return { baseUrl: '', model: '', clearKey: true };
+  if (!baseUrl && !model && draft.clearKey) return { baseUrl: '', model: '', protocol, clearKey: true };
   let url: URL;
   try { url = new URL(baseUrl); } catch { throw new TextServiceError('AI_CONFIG', '服务地址应为 HTTP 或 HTTPS 地址。'); }
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
       !model || model.length > 200 || baseUrl.length > 2048 || /[\r\n]/.test(model) || (apiKey?.length ?? 0) > 8192 || /[\r\n]/.test(apiKey ?? '')) {
     throw new TextServiceError('AI_CONFIG', '请检查服务地址、模型名称和密钥格式，地址中不能包含凭据或查询参数。');
   }
-  return { baseUrl, model, apiKey, clearKey: draft.clearKey === true };
+  return { baseUrl, model, protocol, apiKey, clearKey: draft.clearKey === true };
 }
 
 export class TextService {
-  private configuration: Configuration = { baseUrl: '', model: '', encryptedKey: '' };
+  private configuration: Configuration = { baseUrl: '', model: '', protocol: DEFAULT_TEXT_PROTOCOL, encryptedKey: '' };
   private key = '';
   private message = '';
   private saving = false;
@@ -46,9 +87,16 @@ export class TextService {
 
   async load(): Promise<void> {
     try {
-      const stored = JSON.parse(await readFile(this.path, 'utf8')) as Configuration;
-      const normalized = normalizeTextService({ ...stored, clearKey: !stored.baseUrl && !stored.model });
-      this.configuration = { baseUrl: normalized.baseUrl, model: normalized.model, encryptedKey: typeof stored.encryptedKey === 'string' ? stored.encryptedKey : '' };
+      const stored = JSON.parse(await readFile(this.path, 'utf8')) as Record<string, unknown>;
+      const input: Record<string, unknown> = {
+        baseUrl: stored.baseUrl, model: stored.model, clearKey: !stored.baseUrl && !stored.model,
+      };
+      if (Object.prototype.hasOwnProperty.call(stored, 'protocol')) input.protocol = stored.protocol;
+      const normalized = normalizeTextService(input);
+      this.configuration = {
+        baseUrl: normalized.baseUrl, model: normalized.model, protocol: normalized.protocol,
+        encryptedKey: typeof stored.encryptedKey === 'string' ? stored.encryptedKey : '',
+      };
       this.key = this.configuration.encryptedKey ? await this.crypto.decrypt(Buffer.from(this.configuration.encryptedKey, 'base64')) : '';
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') this.message = '无法读取文字模型配置或解密密钥，请重新配置。';
@@ -56,7 +104,7 @@ export class TextService {
   }
 
   state(): TextServiceState {
-    return { ...initialTextService, baseUrl: this.configuration.baseUrl, model: this.configuration.model,
+    return { ...initialTextService, baseUrl: this.configuration.baseUrl, model: this.configuration.model, protocol: this.configuration.protocol,
       hasKey: !!this.configuration.encryptedKey, configured: !!this.configuration.baseUrl && !!this.configuration.model && !this.message, message: this.message };
   }
 
@@ -67,7 +115,7 @@ export class TextService {
     try {
       const key = draft.clearKey ? '' : draft.apiKey || this.key;
       const encryptedKey = key ? (await this.crypto.encrypt(key)).toString('base64') : '';
-      const configuration = { baseUrl: draft.baseUrl, model: draft.model, encryptedKey };
+      const configuration = { baseUrl: draft.baseUrl, model: draft.model, protocol: draft.protocol, encryptedKey };
       await mkdir(dirname(this.path), { recursive: true });
       await writeFile(this.path + '.tmp', JSON.stringify(configuration), 'utf8');
       await rename(this.path + '.tmp', this.path);
@@ -91,8 +139,8 @@ export class TextService {
 
   snapshot(): ModelClient {
     const state = this.state();
-    if (!state.configured) throw new TextServiceError('AI_CONFIG', state.message || '尚未配置文字模型，请到更多设置的语音页配置。');
-    return this.client({ baseUrl: state.baseUrl, model: state.model }, this.key);
+    if (!state.configured) throw new TextServiceError('AI_CONFIG', state.message || '尚未配置文字模型，请到更多设置的 AI 模型页配置。');
+    return this.client({ baseUrl: state.baseUrl, model: state.model, protocol: state.protocol }, this.key);
   }
 
   prepare(mode: TextMode, language: TranslationLanguage, terms: readonly string[] = []): DictationProcessor | undefined {
@@ -113,18 +161,19 @@ export class TextService {
     } };
   }
 
-  private client(configuration: Pick<TextServiceDraft, 'baseUrl' | 'model'>, key: string): ModelClient {
-    const { baseUrl, model } = configuration;
-    const endpoint = baseUrl.endsWith('/chat/completions') ? baseUrl : baseUrl + '/chat/completions';
-    return { model, cacheKey: createHash('sha256').update(endpoint + '\0' + model).digest('hex'), request: async (messages, signal, timeoutMs = 60000) => {
+  private client(configuration: Pick<TextServiceDraft, 'baseUrl' | 'model' | 'protocol'>, key: string): ModelClient {
+    const protocol = configuration.protocol ?? DEFAULT_TEXT_PROTOCOL;
+    const { model } = configuration;
+    const endpoint = modelEndpoint(configuration.baseUrl, protocol);
+    return { model, cacheKey: createHash('sha256').update(endpoint + '\0' + model + '\0' + protocol).digest('hex'), request: async (messages, signal, timeoutMs = 60000) => {
       signal.throwIfAborted();
       const deadline = AbortSignal.timeout(timeoutMs);
       const combined = AbortSignal.any([signal, deadline]);
       try {
         const response = await this.fetcher(endpoint, {
           method: 'POST', redirect: 'error', signal: combined,
-          headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}) },
-          body: JSON.stringify({ model, messages, stream: false, max_tokens: 4096 }),
+          headers: modelHeaders(protocol, key),
+          body: JSON.stringify(modelPayload(protocol, model, messages)),
         });
         combined.throwIfAborted();
         if (!response.ok) {
@@ -137,13 +186,9 @@ export class TextService {
         const body = await response.text();
         combined.throwIfAborted();
         if (body.length > 2_000_000) throw new TextServiceError('AI_RESPONSE', '文字模型返回内容过长，请更换模型后重试。');
-        const data = JSON.parse(body);
-        const choice = data?.choices?.[0];
-        if (choice?.finish_reason === 'length') throw new TextServiceError('AI_TRUNCATED', '模型返回内容不完整，请重试或更换模型。');
-        const text = choice?.message?.content;
-        if (typeof text !== 'string' || !text.trim()) throw new TextServiceError('AI_EMPTY', '文字模型没有返回有效文字。');
+        const text = readModelText(protocol, JSON.parse(body));
         recordFeedbackEvent({ stage: 'text:request', status: 'completed' });
-        return text.trim();
+        return text;
       } catch (error) {
         recordFeedbackEvent({ stage: 'text:request', status: signal.aborted ? 'cancelled' : 'failed',
           errorCode: signal.aborted ? 'AI_CANCELLED' : deadline.aborted ? 'AI_TIMEOUT' : error instanceof TextServiceError ? error.code : 'AI_CONNECTION' });
@@ -154,6 +199,21 @@ export class TextService {
       }
     } };
   }
+}
+
+function readModelText(protocol: TextProtocol, data: any): string {
+  if (protocol === 'anthropic-messages') {
+    if (data?.stop_reason === 'max_tokens') throw new TextServiceError('AI_TRUNCATED', '模型返回内容不完整，请重试或更换模型。');
+    const blocks = Array.isArray(data?.content) ? data.content : [];
+    const text = blocks.filter((block: { type?: string; text?: string }) => block?.type === 'text' && typeof block.text === 'string').map((block: { text: string }) => block.text).join('');
+    if (!text.trim()) throw new TextServiceError('AI_EMPTY', '文字模型没有返回有效文字。');
+    return text.trim();
+  }
+  const choice = data?.choices?.[0];
+  if (choice?.finish_reason === 'length') throw new TextServiceError('AI_TRUNCATED', '模型返回内容不完整，请重试或更换模型。');
+  const text = protocol === 'openai-completions' ? choice?.text : choice?.message?.content;
+  if (typeof text !== 'string' || !text.trim()) throw new TextServiceError('AI_EMPTY', '文字模型没有返回有效文字。');
+  return text.trim();
 }
 
 export function validateTidy(original: string, result: string, terms: readonly string[] = []): void {

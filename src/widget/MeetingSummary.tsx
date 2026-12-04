@@ -48,7 +48,7 @@ export function MeetingSummary({ record, lines, service, name, onSource }: {
     {(error || state?.error) && <p className="text-error" role="status">{error || state?.error}</p>}
     {state?.stale && <p className="meeting-warning" role="status">原始转写已更新，当前显示的是上一版摘要，可重新生成。</p>}
     {!summary && !running && <div className="meeting-summary-empty"><strong>把会议转写整理成概览、决议和待办</strong>
-      <p>{!service.configured ? '先在「语音 → AI 文字服务（LLM）」配置模型。' : record.status !== 'ready' ? '转写完成后可生成摘要。' : '点击生成后，将这场会议的转写文字交给已配置的模型，录音留在本机。'}</p></div>}
+      <p>{!service.configured ? '先在「更多设置 → AI 模型」配置模型。' : record.status !== 'ready' ? '转写完成后可生成摘要。' : '点击生成后，将这场会议的转写文字交给已配置的模型，录音留在本机。'}</p></div>}
     {summary && <>
       <p className="text-hint meeting-summary-meta">{summary.model} · {new Date(summary.createdAt).toLocaleString('zh-CN')} · AI 生成，请对照原文核对。</p>
       <section className="meeting-summary-section"><h4>会议概览</h4><p>{render(summary.content.overview.text)}{sources(summary.content.overview)}</p></section>

@@ -26,7 +26,7 @@ import { AppUpdates, releasesUrl } from './updater';
 import { WindowsInput } from './windows-input';
 import { registerFeedbackIpc } from './feedback-ipc';
 import { recordFeedbackEvent } from './feedback-service';
-import { TEXT_MODES, type TextMode, type TranslationLanguage, type TextServiceDraft } from '../shared/text-processing';
+import { modelPromptResult, shouldHoldShortDictation, TEXT_MODES, type ModelPromptAction, type TextMode, type TranslationLanguage, type TextServiceDraft } from '../shared/text-processing';
 import { TextService } from './text-service';
 import { MeetingSummaries, formatMeetingSummary } from './meeting/summary';
 import { WordLearning } from './word-learning';
@@ -270,12 +270,13 @@ async function start() {
     }
     return loadingMeetings;
   }
+  let modelPrompt = false;
   const meeting = new MeetingRecording(
     app.isPackaged ? join(process.resourcesPath, 'echo-meeting.exe') : join(appPath, 'dist-native/echo-meeting.exe'),
     meetingStore, prepareMeetings,
     value => {
       const short = dictation.snapshot();
-      overlay.setAttention(!!(short.pending || short.message || value.message));
+      overlay.setAttention(modelPrompt || !!(short.pending || short.message || value.message));
       say('meeting:capture', value);
     },
     () => { publishLibrary(); transcription.start(); },
@@ -297,11 +298,11 @@ async function start() {
   const wordLearning = learning = new WordLearning(join(app.getPath('userData'), 'word-learning.json'), input,
     () => saved.hotwords, saveHotwords, value => say('learning:state', value));
   const dictation = new Dictation(speech, input, value => {
-    overlay.setAttention(!!(value.pending || value.message || meeting.snapshot().message));
+    overlay.setAttention(modelPrompt || !!(value.pending || value.message || meeting.snapshot().message));
     say('dictation:state', value);
   }, text => clipboard.writeText(text), value => wordLearning.capture(value && { ...value, observable: value.observable && supportsHotwords(saved.languages) }));
   const voiceEdit = new VoiceEdit(speech, input, () => textService.snapshot(), value => {
-    overlay.setAttention(value.status !== 'idle' || !!(dictation.snapshot().pending || dictation.snapshot().message || meeting.snapshot().message));
+    overlay.setAttention(modelPrompt || value.status !== 'idle' || !!(dictation.snapshot().pending || dictation.snapshot().message || meeting.snapshot().message));
     say('edit:state', value);
   }, text => clipboard.writeText(text));
   let editing: RecordingMode | null = null;
@@ -346,6 +347,20 @@ async function start() {
     }
     if (saved.textMode === 'edit') {
       wordLearning.capture(); voiceEdit.toggle(shortcutActive.dictation ? saved.shortcuts.dictation : undefined); return;
+    }
+    if (shouldHoldShortDictation({
+      mode: 'dictation', textMode: saved.textMode, configured: textService.state().configured,
+      phase: dictation.snapshot().phase, voiceEditActive: voiceEdit.active,
+    })) {
+      modelPrompt = true;
+      overlay.expand();
+      if (!window.isDestroyed()) {
+        window.setFocusable(true);
+        window.show();
+      }
+      overlay.setAttention(true);
+      say('dictation:model-required');
+      return;
     }
     dictation.toggle(shortcutActive.dictation ? saved.shortcuts.dictation : undefined, saved.writeTiming,
       supportsHotwords(saved.languages) ? saved.hotwords : [], textService.prepare(saved.textMode, saved.translationLanguage,
@@ -403,7 +418,33 @@ async function start() {
   handle('desktop:snapshot', () => ({
     dictation: dictation.snapshot(), meeting: meeting.snapshot(), update: updates.snapshot(), preferences: prefs(), dock: overlay.snapshot(), textService: textService.state(),
   }), 'all');
+  function clearModelPrompt() {
+    if (!modelPrompt) return;
+    modelPrompt = false;
+    if (!window.isDestroyed()) window.setFocusable(false);
+    const dict = dictation.snapshot();
+    overlay.setAttention(voiceEdit.snapshot().status !== 'idle' || !!(dict.pending || dict.message || meeting.snapshot().message));
+  }
+  function answerModelPrompt(action: ModelPromptAction) {
+    const result = modelPromptResult(action);
+    if (result.startDictation && (quitting || editing || speaker.active || updates.isInstalling() || meeting.active || voiceEdit.active || dictation.snapshot().phase !== 'idle')) {
+      clearModelPrompt();
+      return;
+    }
+    if (result.textMode) {
+      saved.textMode = result.textMode;
+      saved.recordingMode = 'dictation';
+      updatePreferences();
+    }
+    clearModelPrompt();
+    if (result.openSettings) openSettings(result.openSettings);
+    if (result.startDictation) toggle('dictation');
+  }
   handle('dictation:toggle', () => toggle());
+  handle('dictation:model-prompt', (action: ModelPromptAction) => {
+    if (action === 'configure' || action === 'original') answerModelPrompt(action);
+  });
+  handle('dictation:dismiss-model-prompt', () => clearModelPrompt());
   handle('dictation:recording', (id: string) => voiceEdit.owns(id) ? voiceEdit.recording(id) : dictation.recording(id));
   handle('dictation:transcribe', (id: string, audio: Uint8Array) => voiceEdit.owns(id) ? voiceEdit.transcribe(id, audio) : dictation.transcribe(id, audio));
   handle('dictation:write-progress', (id: string, text: string) => {
