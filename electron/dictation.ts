@@ -130,11 +130,13 @@ export class Dictation {
         pending = text;
         message = '定稿有改动，请核对已写入的文字。';
       } else if (remainder) {
-        const result = stream?.failure ?? ((await session.target) === 'unavailable'
+        const captured = await session.target;
+        const result = stream?.failure ?? (captured === 'unavailable'
           ? 'moved' : await this.input.insert(remainder, true));
         if (result !== 'written') {
           pending = result === 'partial' ? text : remainder;
-          message = (message ? message + ' ' : '') + this.writeMessage(result, true);
+          message = (message ? message + ' ' : '') + (captured === 'unavailable'
+            ? '开录时未确认可写入的位置。点进文字后，再点「写入当前光标」。' : this.writeMessage(result, true));
           if (textResult) textResult.uncertain = result === 'partial' || result === 'paste-unconfirmed';
         }
       }

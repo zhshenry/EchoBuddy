@@ -240,6 +240,23 @@ test('an uncertain streaming write keeps the full transcript and pauses further 
   }
 });
 
+for (const timing of ['sentence', 'streaming'] as const) {
+  test(`${timing} dictation without a writable caret explains how to insert the retained text`, async () => {
+    const { controller, writes } = setup(async () => 'unavailable');
+    controller.toggle(undefined, timing);
+    const id = controller.snapshot().sessionId!;
+    controller.recording(id);
+    await controller.writeProgress(id, '保留转写。');
+    await controller.complete(id, '保留转写。');
+    assert.deepEqual(writes, []);
+    assert.equal(controller.snapshot().pending, '保留转写。');
+    assert.match(controller.snapshot().message, /开录时未确认可写入的位置.*写入当前光标/);
+    await controller.insertPending();
+    assert.deepEqual(writes, [['保留转写。', false]]);
+    assert.equal(controller.snapshot().pending, '');
+  });
+}
+
 test('moved target leaves a recoverable transcript and blocks update installation', async () => {
   const { controller, writes, clipboard, next } = setup();
   controller.toggle();
@@ -247,6 +264,7 @@ test('moved target leaves a recoverable transcript and blocks update installatio
   next('moved');
   await controller.complete(id, '保留这句话。');
   assert.equal(controller.snapshot().pending, '保留这句话。');
+  assert.match(controller.snapshot().message, /原光标已移动/);
   assert.equal(controller.blocksInstall(), true);
   await controller.insertPending();
   assert.deepEqual(writes, [['保留这句话。', true], ['保留这句话。', false]]);
