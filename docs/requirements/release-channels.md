@@ -27,7 +27,7 @@ RC 使用独立 `rc.yml`，正式版使用 `latest.yml`，本地产物分别写�
 
 ## 发 RC
 
-先在候选分支整合本次范围并选择高于已发布版本的版本。下面版本仅为命令示例，不代表已经发布。
+先在 `dev` 整合本次范围并选择高于已发布版本的版本，遵守 [分支与工作树约定](branch-layout.md)。不再保留长期 `codex/release-*` 分支。下面版本仅为命令示例，不代表已经发布。
 
 ```powershell
 npm version 0.3.2-rc.1 --no-git-tag-version

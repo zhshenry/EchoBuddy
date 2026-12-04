@@ -31,4 +31,6 @@
 
 ## 开发与发布
 
+日常统一在本地 `dev` 开发并同步到 `origin/dev`；远端 `main` 用于生产发布。本地只保留主开发目录一个工作树，历史版本通过 tags 和 Releases 查找。详见 [分支与工作树约定](docs/requirements/branch-layout.md)。
+
 默认先发布 `X.Y.Z-rc.N` 预发布版；明确转正式后，从最新已发布 RC 的冻结源码准备正式版。详见 [RC 发布与 BETA 更新选择方案](docs/requirements/release-channels.md)。
