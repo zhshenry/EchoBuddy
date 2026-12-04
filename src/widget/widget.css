@@ -312,6 +312,20 @@ kbd {
 
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .inline-settings { padding: 12px 17px 5px; max-height: 390px; scrollbar-gutter: stable; }
+.shell .inline-settings {
+  min-width: 0; max-width: 100%; overflow-x: hidden;
+}
+.shell .inline-settings :is(.settings-inline-row, .row) {
+  flex-wrap: wrap; min-width: 0; max-width: 100%;
+}
+.shell .inline-settings .settings-inline-row > :is(h2, h3),
+.shell .inline-settings .update-brand {
+  min-width: 0; max-width: 100%;
+}
+.shell .inline-settings .segmented-options > :is(label, button),
+.shell .inline-settings :is(.update-action, .inline-feedback-button) {
+  max-width: 100%; min-width: 0;
+}
 .inline-settings-heading { margin: 1px 0 5px; }
 .inline-settings-heading > h2 { margin: 0; }
 .settings-inline-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
