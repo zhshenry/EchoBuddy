@@ -108,6 +108,47 @@ test('feedback history delete and confirm dialog stay inside the settings conten
   assert.match(rule('.settings-content .feedback-panel .settings-confirm-dialog button'), /white-space:\s*normal/);
 });
 
+test('feedback preview actions, the more menu, and history refresh stay inside a narrow settings window', () => {
+  const actions = rule('.settings-content .feedback-actions');
+  assert.match(actions, /display:\s*flex/);
+  assert.match(actions, /flex-wrap:\s*wrap/);
+  assert.match(actions, /min-width:\s*0/);
+  assert.match(actions, /max-width:\s*100%/);
+  const actionButton = rule('.settings-content .feedback-actions button');
+  assert.match(actionButton, /min-width:\s*0/);
+  assert.match(actionButton, /max-width:\s*100%/);
+  assert.match(actionButton, /white-space:\s*normal/);
+  assert.match(actionButton, /overflow-wrap:\s*anywhere/);
+
+  const menu = rule('.settings-content .feedback-more-menu');
+  assert.match(menu, /max-width:\s*min\(260px,\s*calc\(100vw - 24px\)\)/);
+  assert.match(menu, /min-width:\s*0/);
+  assert.match(rule('.settings-content .feedback-more-menu:not(:popover-open)'), /display:\s*none/);
+  const menuButton = rule('.settings-content .feedback-more-menu button');
+  assert.match(menuButton, /max-width:\s*100%/);
+  assert.match(menuButton, /white-space:\s*normal/);
+  assert.match(menuButton, /overflow-wrap:\s*anywhere/);
+
+  const heading = rule('.settings-content .feedback-history-heading');
+  assert.match(heading, /display:\s*flex/);
+  assert.match(heading, /flex-direction:\s*row/);
+  assert.match(heading, /flex-wrap:\s*wrap/);
+  assert.match(heading, /justify-content:\s*space-between/);
+  assert.match(heading, /min-width:\s*0/);
+  assert.match(heading, /max-width:\s*100%/);
+  const refresh = rule('.settings-content .feedback-history-refresh');
+  assert.match(refresh, /margin-left:\s*auto/);
+  assert.match(refresh, /max-width:\s*100%/);
+  assert.match(refresh, /min-width:\s*0/);
+  assert.match(refresh, /white-space:\s*normal/);
+  assert.match(refresh, /overflow-wrap:\s*anywhere/);
+  const disclosure = rule('.settings-content .feedback-panel button.feedback-history-disclosure');
+  assert.match(disclosure, /min-width:\s*0/);
+  assert.match(disclosure, /max-width:\s*100%/);
+  assert.match(disclosure, /white-space:\s*normal/);
+  assert.match(disclosure, /overflow-wrap:\s*anywhere/);
+});
+
 test('narrow settings windows only tighten content padding', () => {
   const narrow = css.match(/@media \(max-width:\s*480px\)\s*\{(.*)\}\s*$/)?.[1] ?? '';
   assert.match(narrow, /\.settings-layout\s*\{[^}]*grid-template-columns:\s*120px minmax\(0,\s*1fr\)/);

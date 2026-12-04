@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FeedbackService, FEEDBACK_ORIGIN } from '../electron/feedback-service';
-import { feedbackStatus, feedbackEvents } from '../shared/feedback';
+import { feedbackCanRefreshStatus, feedbackStatus, feedbackEvents, type FeedbackRecord } from '../shared/feedback';
 
 function fixture(t: { after(fn: () => void): void }, request: typeof fetch, product: 'onosan_workbench' | 'cmo_workbench' | 'echobuddy' = 'onosan_workbench') {
   const directory = mkdtempSync(join(tmpdir(), 'feedback-client-'));
@@ -141,6 +141,31 @@ test('a history or image failure does not claim a feedback record is gone', t =>
   assert.equal(service.list()[0]?.payload.feedbackId, id);
   assert.equal(existsSync(image), true);
   assert.deepEqual(JSON.parse(readFileSync(join(directory, 'feedback-history.json'), 'utf8')), stored);
+});
+
+test('status refresh can query submitted records and sent handoffs, and skips unsent local records', () => {
+  const base = {
+    payload: {
+      feedbackId: '00000000-0000-4000-8000-000000000001', product: 'echobuddy' as const, appVersion: '0.3.1', description: '测试',
+      diagnostics: { platform: 'win32', arch: 'x64', osVersion: '10', electronVersion: '', nodeVersion: '', page: 'settings-feedback', events: [] },
+    },
+    createdAt: '2026-12-04T00:00:00.000Z',
+  };
+  const handoff = (state: NonNullable<FeedbackRecord['handoff']>['state']): NonNullable<FeedbackRecord['handoff']> =>
+    ({ state, receiver: 'z00545972', packagePath: 'package.json' });
+  const record = (status: FeedbackRecord['status'], extra: Partial<FeedbackRecord> = {}): FeedbackRecord => ({ ...base, status, ...extra });
+  assert.equal(feedbackCanRefreshStatus(record('local')), false);
+  assert.equal(feedbackCanRefreshStatus(record('local', { handoff: handoff('saved') })), false);
+  assert.equal(feedbackCanRefreshStatus(record('failed')), false);
+  assert.equal(feedbackCanRefreshStatus(record('failed', { handoff: handoff('sent') })), false);
+  assert.equal(feedbackCanRefreshStatus(record('local', { handoff: handoff('sent') })), true);
+  assert.equal(feedbackCanRefreshStatus(record('local', { handoff: handoff('sending') })), true);
+  assert.equal(feedbackCanRefreshStatus(record('local', { handoff: handoff('unconfirmed') })), true);
+  assert.equal(feedbackCanRefreshStatus(record('pending')), true);
+  assert.equal(feedbackCanRefreshStatus(record('submitted')), true);
+  assert.equal(feedbackCanRefreshStatus(record('submitted', {
+    attachments: [{ name: '01-a.png', label: '图', type: 'image/png', bytes: 8 }],
+  })), true);
 });
 
 test('large diagnostic metadata is bounded before the user previews the exact upload', t => {

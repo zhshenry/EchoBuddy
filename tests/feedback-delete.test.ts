@@ -127,6 +127,8 @@ test('deleting a saved feedback confirms first, returns to the untouched draft, 
     await click(openRemoved);
     await waitFor(() => (document.querySelector('h2')?.textContent ?? '').includes('核对反馈内容'));
     const previewDelete = button('删除本条反馈');
+    assert.equal(previewDelete.closest('.feedback-more-menu') instanceof HTMLElement, true);
+    assert.equal(previewDelete.closest('.feedback-actions'), null);
     assert.equal(previewDelete.classList.contains('feedback-primary'), false);
     assert.ok(document.querySelector('.feedback-actions .feedback-primary'));
     await click(previewDelete);
