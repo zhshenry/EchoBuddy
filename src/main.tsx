@@ -63,6 +63,7 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
   const dockPress = useRef<{ id: number; target: Element; x: number; y: number;
     screenX: number; screenY: number; dragging: boolean } | null>(null);
   const suppressDockClick = useRef(false);
+  const openSettingsAfterExpand = useRef(false);
   const edit = useVoiceEdit();
   const editingBusy = voiceEditBusy(edit);
   const mode = capture.phase !== 'idle' ? 'meeting' : dictation.phase !== 'idle' || editingBusy ? 'dictation' : preferences.recordingMode;
@@ -81,6 +82,12 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
   const canStop = recording || phase === 'preparing';
   const compact = dock?.compact === true;
   const motion = dock?.motion;
+  // Wait until the dock animation finishes. The moving surface clips to the bar, so the
+  // dropdown is measured and shown only once the expanded shell can grow to fit it.
+  if (openSettingsAfterExpand.current && !compact && !motion) {
+    openSettingsAfterExpand.current = false;
+    setPane('settings');
+  }
   const dockInset = dock?.layout.expanded.y;
   const panelOpen = pane !== null;
   const updateBlocked = busy ? (meeting ? '会议录音保存后可安装' : '本次录音或改稿结束后可安装') : pending ? '请先写入或复制本次转写'
@@ -128,7 +135,9 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
       element.style.removeProperty('--panel-inset');
     };
   }, [compact, motion, modelRequired]);
-  useLayoutEffect(() => { measureShell.current?.(true); }, [pane, dockInset, modelRequired]);
+  // The shell is unmounted while the bar is collapsed, so a pane chosen on expand must be
+  // measured when the shell returns, not only when the pane value itself changes.
+  useLayoutEffect(() => { measureShell.current?.(true); }, [pane, dockInset, modelRequired, compact, motion]);
   useEffect(() => { void desktop.setOverlayPanelOpen(panelOpen); }, [panelOpen]);
   useEffect(() => desktop.onModelRequired(() => setModelRequired(true)), [desktop]);
   useEffect(() => {
@@ -159,6 +168,11 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
   }
   function togglePane(value: Exclude<Pane, null>) {
     setPane(old => old === value ? null : value);
+  }
+  function expandFromDock() {
+    // Set, rather than toggle: collapsing with the dropdown already open must show it again.
+    openSettingsAfterExpand.current = !busy;
+    void desktop.expandOverlay();
   }
   function beginDockPress(event: PointerEvent<HTMLElement>) {
     if (motion || !event.isPrimary || event.button !== 0 || !(event.target instanceof Element)) return;
@@ -225,11 +239,11 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
           event.stopPropagation();
         }
       }}>
-      <button type="button" className="dock-avatar" aria-label="展开 EchoBuddy" title="展开 EchoBuddy" onClick={() => void desktop.expandOverlay()}>
+      <button type="button" className="dock-avatar" aria-label="展开 EchoBuddy" title="展开 EchoBuddy" onClick={expandFromDock}>
         {avatar}
       </button>
       {phase === 'idle' ? <button type="button" className="dock-arrow" aria-label="展开完整浮窗" title="展开完整浮窗"
-        onClick={() => void desktop.expandOverlay()}><Caret size={15} weight="bold" aria-hidden="true" /></button>
+        onClick={expandFromDock}><Caret size={15} weight="bold" aria-hidden="true" /></button>
         : recording && recordingStartedAt !== null ? <DockClock startedAt={recordingStartedAt} />
         : <span className="dock-status" role="status">{phase === 'preparing' ? '准备中' : meeting ? '保存中' : '转写中'}</span>}
       {recordButton(true)}
