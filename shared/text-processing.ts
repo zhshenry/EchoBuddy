@@ -14,7 +14,7 @@ export const TEXT_PROTOCOL_LABELS: Readonly<Record<TextProtocol, string>> = {
 };
 export const MODEL_PAGE_DESCRIPTION = '用于整理、翻译和会议摘要，不用于语音识别。测试连接可能产生费用；录音留在本机。';
 export const MODEL_PROMPT_TITLE = '尚未配置文字模型';
-export const MODEL_PROMPT_BODY = '整理和翻译需要已配置的模型。';
+export const MODEL_PROMPT_BODY = '「整理」和「翻译」需要先配置文字模型。本机原文听写可以继续使用，不依赖大模型。';
 export const MODEL_PROMPT_CONFIGURE = '去配置';
 export const MODEL_PROMPT_ORIGINAL = '改用原文听写';
 export type ModelPromptAction = 'configure' | 'original';
