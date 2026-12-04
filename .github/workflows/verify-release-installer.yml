@@ -1,19 +1,21 @@
 name: Verify v0.3.2 installer
 on:
   push:
-    branches: [codex/release-v0.3.2]
+    branches: [codex/verify-v0.3.2]
 permissions:
   contents: read
 jobs:
   installer:
     runs-on: windows-latest
     timeout-minutes: 25
+    env:
+      RELEASE_SOURCE_COMMIT: 5b0f2028270e7321b4c3e50a829bc743a281c787
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Download the frozen draft candidate and previous stable
+      - name: Download the frozen public candidate and previous stable
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -22,17 +24,11 @@ jobs:
           $candidate = Join-Path $env:RUNNER_TEMP 'candidate'
           $previous = Join-Path $env:RUNNER_TEMP 'previous'
           New-Item -Path $candidate,$previous -ItemType Directory -Force | Out-Null
-          $ready = $false
-          for ($attempt = 0; $attempt -lt 60; $attempt++) {
-            $metadata = gh api repos/zhshenry/EchoBuddy/releases/468090816 2>$null
-            if ($LASTEXITCODE -eq 0) {
-              $release = $metadata | ConvertFrom-Json
-              $complete = @($release.assets | Where-Object { $_.state -eq 'uploaded' -and $_.digest -match '^sha256:[a-f0-9]{64}$' })
-              if ($release.target_commitish -eq $env:GITHUB_SHA -and $release.tag_name -eq 'v0.3.2' -and $complete.Count -eq 4) { $ready = $true; break }
-            }
-            Start-Sleep -Seconds 15
-          }
-          if (!$ready) { throw 'The v0.3.2 candidate did not become available' }
+          $metadata = gh api repos/zhshenry/EchoBuddy/releases/468090816
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot access the frozen public candidate' }
+          $release = $metadata | ConvertFrom-Json
+          $complete = @($release.assets | Where-Object { $_.state -eq 'uploaded' -and $_.digest -match '^sha256:[a-f0-9]{64}$' })
+          if ($release.target_commitish -ne $env:RELEASE_SOURCE_COMMIT -or $release.tag_name -ne 'v0.3.2' -or $release.draft -or $complete.Count -ne 4) { throw 'The frozen candidate does not match the expected source and assets' }
           [System.IO.File]::WriteAllText((Join-Path $candidate 'release.json'), $metadata)
           gh release download v0.3.2 --repo zhshenry/EchoBuddy --dir $candidate --pattern '*.exe' --pattern 'latest.yml' --pattern 'SHA256SUMS.txt'
           if ($LASTEXITCODE -ne 0) { throw 'Candidate download failed' }
