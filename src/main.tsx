@@ -5,8 +5,8 @@ import { CaretDown, CaretLeft, CaretRight, ChatCircleDots, Circle, GearSix, Micr
 import { botAvatarChoice, botAvatarColors } from '../shared/bot-avatar';
 import { DEFAULT_SHORTCUTS, type DesktopSnapshot } from '../shared/desktop';
 import { initialMeetingCapture } from '../shared/meeting-contracts';
-import { initialTextService } from '../shared/text-processing';
-import { TextProcessingOptions, TextProcessingResult } from './widget/TextProcessing';
+import { initialTextService, type ModelPromptAction } from '../shared/text-processing';
+import { ModelRequiredDialog, TextProcessingOptions, TextProcessingResult } from './widget/TextProcessing';
 import { RememberCorrection } from './widget/WordLearning';
 import { VoiceEditPanel, useVoiceEdit } from './widget/VoiceEditing';
 import { voiceEditBusy } from '../shared/voice-edit';
@@ -52,8 +52,9 @@ function DockClock({ startedAt }: { startedAt: number }) {
   return <span className="dock-status" data-long={seconds >= 6000} title={'已录音 ' + elapsed}><Circle size={6} weight="fill" aria-hidden="true" />{elapsed}</span>;
 }
 
-function App({ dictation, meeting: capture, preferences, update, dock, textService }: DesktopSnapshot) {
+export function App({ dictation, meeting: capture, preferences, update, dock, textService }: DesktopSnapshot) {
   const [pane, setPane] = useState<Pane>(null);
+  const [modelRequired, setModelRequired] = useState(false);
   const [writingPending, setWritingPending] = useState(false);
   const [dismissed, setDismissed] = useState('');
   const shell = useRef<HTMLElement>(null);
@@ -91,6 +92,7 @@ function App({ dictation, meeting: capture, preferences, update, dock, textServi
     if (compact || motion || !element) return;
     const { paddingTop, paddingBottom } = getComputedStyle(document.body);
     const gutters = Number.parseFloat(paddingTop) + Number.parseFloat(paddingBottom);
+    const promptRoom = modelRequired ? 200 : 0;
     let targetHeight = 0;
     let reservedHeight = 0;
     let request = 0;
@@ -101,7 +103,7 @@ function App({ dictation, meeting: capture, preferences, update, dock, textServi
         final -= panel.getBoundingClientRect().height;
         if (!panel.inert) final += panel.firstElementChild!.getBoundingClientRect().height;
       }
-      const target = Math.ceil(final);
+      const target = Math.ceil(final + promptRoom);
       // Make room before revealing a panel and keep that space until it has closed.
       const rendered = Math.ceil(visible);
       const reserved = rendered === target ? target : Math.max(reservedHeight, rendered, target);
@@ -125,9 +127,10 @@ function App({ dictation, meeting: capture, preferences, update, dock, textServi
       element.style.removeProperty('--panel-room');
       element.style.removeProperty('--panel-inset');
     };
-  }, [compact, motion]);
-  useLayoutEffect(() => { measureShell.current?.(true); }, [pane, dockInset]);
+  }, [compact, motion, modelRequired]);
+  useLayoutEffect(() => { measureShell.current?.(true); }, [pane, dockInset, modelRequired]);
   useEffect(() => { void desktop.setOverlayPanelOpen(panelOpen); }, [panelOpen]);
+  useEffect(() => desktop.onModelRequired(() => setModelRequired(true)), [desktop]);
   useEffect(() => {
     if (!editMode && reveal && (pending || dictation.textResult)) setPane('transcript');
   }, [reveal, pending, dictation.textResult, editMode]);
@@ -149,6 +152,11 @@ function App({ dictation, meeting: capture, preferences, update, dock, textServi
     return () => window.clearTimeout(timer);
   }, [message, pending]);
 
+  function answerModelPrompt(action: ModelPromptAction) {
+    setModelRequired(false);
+    if (action === 'configure') setPane(null);
+    void desktop.answerModelPrompt(action);
+  }
   function togglePane(value: Exclude<Pane, null>) {
     setPane(old => old === value ? null : value);
   }
@@ -280,7 +288,7 @@ function App({ dictation, meeting: capture, preferences, update, dock, textServi
           </div>
         </section>
         {!meeting && <TextProcessingOptions preferences={preferences} service={textService} busy={busy} compact
-          openService={() => { setPane(null); void desktop.openSettings('voice'); }} />}
+          openService={() => { setPane(null); void desktop.openSettings('model'); }} />}
         <UpdateSettings update={update} blocked={updateBlocked} />
       </div>
     </PanelTransition>
@@ -347,6 +355,8 @@ function App({ dictation, meeting: capture, preferences, update, dock, textServi
       {compactBar}
       {expandedBar}
     </div>
+    {modelRequired && <ModelRequiredDialog onConfigure={() => answerModelPrompt('configure')} onOriginal={() => answerModelPrompt('original')}
+      onDismiss={() => { setModelRequired(false); void desktop.dismissModelPrompt(); }} />}
   </div>;
 }
 
@@ -375,4 +385,5 @@ function Root() {
   return <App {...snapshot} />;
 }
 
-createRoot(document.getElementById('root')!).render(<Root />);
+const rootElement = document.getElementById('root');
+if (rootElement) createRoot(rootElement).render(<Root />);

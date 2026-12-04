@@ -1,7 +1,7 @@
 import type { Hotword, HotwordChange } from './hotwords';
 import type { RecognitionLanguage } from './speech-contracts';
 import type { SpeakerCapture, SpeakerCaptureResult, VoiceprintEnrollment, VoiceprintId, VoiceprintProfile } from './speaker-contracts';
-import type { TextMode, TextResult, TextServiceBridge, TextServiceState, TranslationLanguage } from './text-processing';
+import type { ModelPromptAction, TextMode, TextResult, TextServiceBridge, TextServiceState, TranslationLanguage } from './text-processing';
 import type { WordLearningBridge } from './word-learning';
 import type { VoiceEditBridge } from './voice-edit';
 
@@ -35,7 +35,8 @@ export type OverlayDock = {
   layout: { compact: DockBounds; expanded: DockBounds };
   motion?: number;
 } | null;
-export type SettingsPage = 'voice' | 'appearance' | 'shortcuts' | 'updates' | 'meetings' | 'feedback';
+export const SETTINGS_PAGES = ['voice', 'model', 'appearance', 'shortcuts', 'updates', 'meetings', 'feedback'] as const;
+export type SettingsPage = typeof SETTINGS_PAGES[number];
 
 export interface SettingsDestination {
   page: SettingsPage;
@@ -43,7 +44,7 @@ export interface SettingsDestination {
 }
 
 export function resolveSettingsPage(value: unknown): SettingsPage {
-  return value === 'feedback' ? value : value === 'appearance' || value === 'shortcuts' || value === 'updates' || value === 'meetings' ? value : 'voice';
+  return (SETTINGS_PAGES as readonly unknown[]).includes(value) ? value as SettingsPage : 'voice';
 }
 
 export interface Preferences {
@@ -115,6 +116,9 @@ export interface DesktopBridge {
   toggleLanguagePanel(anchor: LanguagePanelAnchor, keyboard: boolean): Promise<void>;
   closeLanguagePanel(): Promise<void>;
   openSettings(page?: SettingsPage): Promise<void>;
+  answerModelPrompt(action: ModelPromptAction): Promise<void>;
+  dismissModelPrompt(): Promise<void>;
+  onModelRequired(handle: () => void): () => void;
   settingsDestination(): Promise<SettingsDestination>;
   minimizeSettings(): Promise<void>;
   closeSettings(): Promise<void>;

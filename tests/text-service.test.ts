@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { normalizeTextService, TextService, validateTidy } from '../electron/text-service';
+import { ANTHROPIC_API_VERSION, modelEndpoint, modelHeaders, modelPayload, normalizeTextService, TextService, validateTidy } from '../electron/text-service';
 
 const envelope = (text: string, reason = 'stop') => JSON.stringify({ choices: [{ finish_reason: reason, message: { content: text } }] });
 async function fixture(t: TestContext) {
@@ -15,12 +15,12 @@ async function fixture(t: TestContext) {
     async encrypt(text: string) { const cipher = createCipheriv('aes-256-cbc', key, iv); return Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]); },
     async decrypt(data: Buffer) { const decipher = createDecipheriv('aes-256-cbc', key, iv); return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8'); },
   };
-  const requests: { url: string; auth: string | undefined; body: any }[] = [];
+  const requests: { url: string; auth: string | undefined; headers: Record<string, string | string[] | undefined>; body: any }[] = [];
   let status = 200, body = envelope('整理完成。'), delay = false;
   const server = createServer(async (request, response) => {
     let data = '';
     for await (const chunk of request) data += chunk;
-    requests.push({ url: request.url!, auth: request.headers.authorization, body: JSON.parse(data) });
+    requests.push({ url: request.url!, auth: request.headers.authorization, headers: request.headers, body: JSON.parse(data) });
     if (!delay) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(body); }
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -101,4 +101,92 @@ test('invalid service formats are rejected and fidelity checks protect numbers a
   assert.doesNotThrow(() => validateTidy('周五，不对，改成下周一。', '下周一。'));
   assert.throws(() => validateTidy('明天由小王处理。', '后天由小李处理。', ['小王']));
   assert.throws(() => validateTidy('WeLink 还没有通过测试。', 'WeChat 通过测试。', ['WeLink']));
+});
+
+test('a saved config with no protocol field is used as OpenAI Chat Completions without being re-entered', async t => {
+  const f = await fixture(t);
+  const encrypted = (await f.crypto.encrypt('legacy-secret')).toString('base64');
+  await writeFile(f.path, JSON.stringify({ baseUrl: f.baseUrl, model: 'legacy-model', encryptedKey: encrypted }));
+  const service = new TextService(f.path, f.crypto);
+  await service.load();
+  assert.equal(service.state().protocol, 'openai-chat');
+  assert.equal(service.state().model, 'legacy-model');
+  assert.equal(service.state().hasKey, true);
+  assert.equal(service.state().configured, true);
+  assert.equal(JSON.stringify(service.state()).includes('legacy-secret'), false);
+  await service.snapshot().request([{ role: 'user', content: '保持原文。' }], new AbortController().signal);
+  assert.equal(f.requests.at(-1)?.url, '/v1/chat/completions');
+  assert.equal(f.requests.at(-1)?.auth, 'Bearer legacy-secret');
+  assert.deepEqual(Object.keys(f.requests.at(-1)?.body).sort(), ['max_tokens', 'messages', 'model', 'stream']);
+  assert.equal(f.requests.at(-1)?.body.messages.at(-1).content, '保持原文。');
+});
+
+test('each protocol builds its own path and payload, and does not append a path that is already present', () => {
+  const base = 'https://models.example/v1';
+  assert.equal(modelEndpoint(base, 'openai-chat'), base + '/chat/completions');
+  assert.equal(modelEndpoint(base + '/chat/completions', 'openai-chat'), base + '/chat/completions');
+  assert.equal(modelEndpoint(base + '/', 'openai-chat'), base + '/chat/completions');
+  assert.equal(modelEndpoint(base, 'openai-completions'), base + '/completions');
+  assert.equal(modelEndpoint(base + '/completions', 'openai-completions'), base + '/completions');
+  assert.equal(modelEndpoint(base + '/chat/completions', 'openai-completions'), base + '/chat/completions/completions');
+  assert.equal(modelEndpoint(base, 'anthropic-messages'), base + '/messages');
+  assert.equal(modelEndpoint(base + '/messages', 'anthropic-messages'), base + '/messages');
+  assert.equal(modelEndpoint('https://api.anthropic.com/v1/messages', 'anthropic-messages'), 'https://api.anthropic.com/v1/messages');
+
+  const messages = [{ role: 'system' as const, content: '整理' }, { role: 'user' as const, content: '原文' }];
+  assert.deepEqual(Object.keys(modelPayload('openai-chat', 'm', messages)).sort(), ['max_tokens', 'messages', 'model', 'stream']);
+  assert.equal(modelPayload('openai-completions', 'm', messages).prompt, '整理\n\n原文');
+  assert.equal('messages' in modelPayload('openai-completions', 'm', messages), false);
+  const anthropic = modelPayload('anthropic-messages', 'm', messages);
+  assert.equal(anthropic.system, '整理');
+  assert.deepEqual(anthropic.messages, [{ role: 'user', content: '原文' }]);
+  assert.equal('stream' in anthropic, false);
+  assert.equal(modelHeaders('openai-chat', 'secret').Authorization, 'Bearer secret');
+  assert.equal(modelHeaders('anthropic-messages', 'secret')['x-api-key'], 'secret');
+  assert.equal(modelHeaders('anthropic-messages', 'secret').Authorization, undefined);
+  assert.equal(modelHeaders('anthropic-messages', 'secret')['anthropic-version'], ANTHROPIC_API_VERSION);
+  assert.equal(normalizeTextService({ baseUrl: base, model: 'm' }).protocol, 'openai-chat');
+  assert.throws(() => normalizeTextService({ baseUrl: base, model: 'm', protocol: 'other' }));
+});
+
+test('test connection sends one minimal request for the selected protocol and does not save it', async t => {
+  const f = await fixture(t);
+  const cases = [
+    ['openai-chat', '/v1/chat/completions', envelope('OK'), 'authorization', 'Bearer k', (body: any) => body.messages[0].content],
+    ['openai-completions', '/v1/completions', JSON.stringify({ choices: [{ text: ' OK ', finish_reason: 'stop' }] }), 'authorization', 'Bearer k', (body: any) => body.prompt],
+    ['anthropic-messages', '/v1/messages', JSON.stringify({ content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn' }), 'x-api-key', 'k', (body: any) => body.messages[0].content],
+  ] as const;
+  for (const [protocol, url, response, header, value, read] of cases) {
+    f.respond(200, response);
+    const result = await f.service.test({ baseUrl: f.baseUrl, model: 'temporary', protocol, apiKey: 'k' });
+    assert.equal(result.ok, true, result.message);
+    const sent = f.requests.at(-1)!;
+    assert.equal(sent.url, url);
+    assert.equal(sent.headers[header], value);
+    assert.equal(read(sent.body), 'Reply only OK.');
+    if (protocol === 'anthropic-messages') assert.equal(sent.auth, undefined);
+  }
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.service.state().configured, false);
+  assert.equal(f.service.state().model, '');
+
+  f.respond(200, envelope('OK'));
+  await f.service.test({ baseUrl: f.baseUrl + '/chat/completions', model: 'temporary', protocol: 'openai-chat' });
+  await f.service.test({ baseUrl: f.baseUrl + '/completions', model: 'temporary', protocol: 'openai-completions' });
+  await f.service.test({ baseUrl: f.baseUrl + '/messages', model: 'temporary', protocol: 'anthropic-messages' });
+  assert.deepEqual(f.requests.slice(-3).map(item => item.url), ['/v1/chat/completions', '/v1/completions', '/v1/messages']);
+});
+
+test('completions and anthropic failures stay safe and do not expose provider bodies', async t => {
+  const f = await fixture(t);
+  await f.service.save({ baseUrl: f.baseUrl, model: 'text', protocol: 'openai-completions' });
+  f.respond(200, JSON.stringify({ choices: [{ text: 'half', finish_reason: 'length' }] }));
+  await assert.rejects(f.service.snapshot().request([{ role: 'user', content: 'test' }], new AbortController().signal),
+    (error: any) => error.code === 'AI_TRUNCATED' && !error.message.includes('half'));
+  await f.service.save({ baseUrl: f.baseUrl, model: 'text', protocol: 'anthropic-messages', apiKey: 'secret' });
+  f.respond(200, JSON.stringify({ content: [{ type: 'text', text: 'provider-secret' }], stop_reason: 'max_tokens' }));
+  await assert.rejects(f.service.snapshot().request([{ role: 'user', content: 'test' }], new AbortController().signal),
+    (error: any) => error.code === 'AI_TRUNCATED' && !error.message.includes('provider-secret'));
+  assert.equal(f.requests.at(-1)?.headers['x-api-key'], 'secret');
+  assert.equal(f.requests.at(-1)?.auth, undefined);
 });

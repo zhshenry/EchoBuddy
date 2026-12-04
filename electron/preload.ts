@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type { DesktopBridge } from '../shared/desktop';
+import type { ModelPromptAction } from '../shared/text-processing';
 
 function listen<T>(channel: string, callback: (value: T) => void): () => void {
   const handler = (_event: IpcRendererEvent, value: T) => callback(value);
@@ -80,6 +81,9 @@ const bridge: DesktopBridge = {
   toggleLanguagePanel: (anchor, keyboard) => ipcRenderer.invoke('languages:toggle-panel', anchor, keyboard),
   closeLanguagePanel: () => ipcRenderer.invoke('languages:close-panel'),
   openSettings: page => ipcRenderer.invoke('settings:open', page),
+  answerModelPrompt: (action: ModelPromptAction) => ipcRenderer.invoke('dictation:model-prompt', action),
+  dismissModelPrompt: () => ipcRenderer.invoke('dictation:dismiss-model-prompt'),
+  onModelRequired: callback => listen('dictation:model-required', () => callback()),
   settingsDestination: () => ipcRenderer.invoke('settings:destination'),
   minimizeSettings: () => ipcRenderer.invoke('settings:minimize'),
   closeSettings: () => ipcRenderer.invoke('settings:close'),

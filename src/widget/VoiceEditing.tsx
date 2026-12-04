@@ -25,7 +25,7 @@ export function VoiceEditPanel({ state, liveInstruction, configured }: { state: 
   }
   return <section className="voice-edit" aria-label="选区语音改稿">
     {!state.original && <p className="text-hint">先在应用里选中文字，再按麦克风说“简短一点”“语气正式一点”等修改要求。</p>}
-    {!configured && <p className="text-hint">改稿需要文字模型。<button type="button" className="text-link" onClick={() => void desktop.openSettings('voice')}>配置 LLM</button></p>}
+    {!configured && <p className="text-hint">改稿需要文字模型。<button type="button" className="text-link" onClick={() => void desktop.openSettings('model')}>配置 LLM</button></p>}
     {state.original && <>
       <div className="text-result-tabs" role="tablist" aria-label="改稿内容">
         <button type="button" role="tab" aria-selected={!original} disabled={!state.result} onClick={() => setTab('result')}>改稿结果</button>
