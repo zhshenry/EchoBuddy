@@ -140,7 +140,8 @@ export class Dictation {
   }
 
   private writeMessage(result: WriteResult, original: boolean): string {
-    if (result === 'partial') return '可能已写入部分内容。请检查输入框，全文已保留。';
+    if (result === 'partial') return original ? '可能已写入部分内容。请检查输入框，全文已保留。'
+      : '可能已经写入。请先核对输入框，转写已保留。';
     return original ? '原光标已移动或无法确认，转写已保留。' : '请将光标放在可编辑的输入框后重试，或复制这段文字。';
   }
 }

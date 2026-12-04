@@ -190,6 +190,23 @@ test('moved target leaves a recoverable transcript and blocks update installatio
   assert.equal(controller.blocksInstall(), false);
 });
 
+test('the recovery button sends one write and retains unconfirmed text', async () => {
+  const { controller, writes, next } = setup(async () => false);
+  controller.toggle();
+  await controller.complete(controller.snapshot().sessionId!, '保留转写。');
+  assert.deepEqual(writes, []);
+
+  let finish!: (result: WriteResult) => void;
+  next(new Promise(resolve => { finish = resolve; }));
+  const pending = controller.insertPending();
+  await controller.insertPending();
+  assert.deepEqual(writes, [['保留转写。', false]]);
+  finish('partial');
+  await pending;
+  assert.equal(controller.snapshot().pending, '保留转写。');
+  assert.match(controller.snapshot().message, /核对输入框，转写已保留/);
+});
+
 test('starting another recording discards the previous pending transcript', async () => {
   const { controller, writes, next } = setup();
   controller.toggle();
