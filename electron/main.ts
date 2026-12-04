@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, net, protocol, screen, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, net, protocol, safeStorage, screen, session, shell, Tray } from 'electron';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import { existsSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -26,6 +26,9 @@ import { AppUpdates, releasesUrl } from './updater';
 import { WindowsInput } from './windows-input';
 import { registerFeedbackIpc } from './feedback-ipc';
 import { recordFeedbackEvent } from './feedback-service';
+import { TEXT_MODES, type TextMode, type TranslationLanguage, type TextServiceDraft } from '../shared/text-processing';
+import { TextService } from './text-service';
+import { MeetingSummaries, formatMeetingSummary } from './meeting/summary';
 
 const uiUrl = 'echobuddy://app/index.html';
 const settingsUrl = uiUrl + '?view=settings';
@@ -66,6 +69,11 @@ async function start() {
   const icon = join(appPath, 'assets/icon.ico');
   const preferencesPath = join(app.getPath('userData'), 'settings.json');
   const saved = loadPreferences(preferencesPath);
+  const textService = new TextService(join(app.getPath('userData'), 'text-service.json'), {
+    encrypt: value => safeStorage.encryptStringAsync(value),
+    decrypt: async value => (await safeStorage.decryptStringAsync(value)).result,
+  }, (input, init) => net.fetch(String(input), init));
+  await textService.load();
   const meetingStore = new MeetingStore(join(process.env.LOCALAPPDATA || join(app.getPath('home'), 'AppData', 'Local'), 'EchoBuddy', 'Meetings'));
   function persist(): boolean {
     try { savePreferences(preferencesPath, saved); return true; }
@@ -242,6 +250,8 @@ async function start() {
     }
   }
   const transcription = new MeetingTranscription(meetingStore, new SpeechEngine(speechDirectory), () => speaker.voiceprints, publishLibrary);
+  const summaries = new MeetingSummaries(meetingStore, id => transcription.detail(id), textService,
+    () => Object.fromEntries(speaker.listProfiles().map(({ id, name }) => [id, name])), value => say('text:summary', value));
   function prepareMeetings(): Promise<void> {
     if (!loadingMeetings) {
       loadingMeetings = meetingStore.load().then(() => {
@@ -295,6 +305,7 @@ async function start() {
   const prefs = (): Preferences => ({
     avatar: saved.avatar, shortcuts: saved.shortcuts, shortcutActive,
     recordingMode: saved.recordingMode, writeTiming: saved.writeTiming, meetingSources: saved.meetingSources,
+    textMode: saved.textMode, translationLanguage: saved.translationLanguage,
     languages: saved.languages, dockOnEdge: saved.dockOnEdge,
   });
   function updatePreferences() {
@@ -325,7 +336,8 @@ async function start() {
       return;
     }
     dictation.toggle(shortcutActive.dictation ? saved.shortcuts.dictation : undefined, saved.writeTiming,
-      supportsHotwords(saved.languages) ? saved.hotwords : []);
+      supportsHotwords(saved.languages) ? saved.hotwords : [], textService.prepare(saved.textMode, saved.translationLanguage,
+        [...saved.hotwords.map(word => word.text), ...speaker.listProfiles().map(profile => profile.name)]));
   }
   function finishShortcut(value?: string): string | null {
     const mode = editing;
@@ -377,7 +389,7 @@ async function start() {
     });
   }
   handle('desktop:snapshot', () => ({
-    dictation: dictation.snapshot(), meeting: meeting.snapshot(), update: updates.snapshot(), preferences: prefs(), dock: overlay.snapshot(),
+    dictation: dictation.snapshot(), meeting: meeting.snapshot(), update: updates.snapshot(), preferences: prefs(), dock: overlay.snapshot(), textService: textService.state(),
   }), 'all');
   handle('dictation:toggle', () => toggle());
   handle('dictation:recording', (id: string) => dictation.recording(id));
@@ -392,6 +404,31 @@ async function start() {
   handle('dictation:copy', () => dictation.copyPending());
   handle('dictation:clear-transcript', () => dictation.clearTranscript());
   handle('dictation:clear-message', () => dictation.showMessage(''));
+  handle('text:service', () => textService.state(), 'both');
+  handle('text:save-service', async (draft: TextServiceDraft) => {
+    if (dictation.snapshot().phase !== 'idle' || meeting.active) throw new Error('本次录音或文字处理结束后可更改模型配置。');
+    const state = await textService.save(draft);
+    say('text:service-state', state);
+    return state;
+  }, 'settings');
+  handle('text:test-service', (draft: TextServiceDraft) => textService.test(draft), 'settings');
+  handle('text:cancel', () => dictation.cancelProcessing());
+  handle('text:use-original', () => dictation.useOriginal());
+  handle('text:copy', (original: boolean) => dictation.copyResult(original === true));
+  handle('text:retry', () => {
+    const mode = dictation.snapshot().textResult?.mode;
+    const processor = mode && textService.prepare(mode, saved.translationLanguage,
+      [...saved.hotwords.map(word => word.text), ...speaker.listProfiles().map(profile => profile.name)]);
+    if (processor) return dictation.retryProcessing(processor);
+  });
+  handle('text:summary', (id: string) => summaries.state(id), 'settings');
+  handle('text:generate-summary', (id: string) => summaries.generate(id), 'settings');
+  handle('text:cancel-summary', (id: string) => summaries.cancel(id), 'settings');
+  handle('text:copy-summary', async (id: string) => {
+    const [{ summary }, detail] = await Promise.all([summaries.state(id), transcription.detail(id)]);
+    if (summary && detail) clipboard.writeText(formatMeetingSummary(summary, detail.record, detail.lines,
+      Object.fromEntries(speaker.listProfiles().map(({ id, name }) => [id, name]))));
+  }, 'settings');
   handle('meeting:clear-notice', () => meeting.clearNotice());
   handle('meeting:open', (id?: string) => {
     if (id !== undefined && (typeof id !== 'string' || !meetingStore.get(id)?.durationMs)) return;
@@ -417,6 +454,7 @@ async function start() {
   }, 'settings');
   handle('meeting:delete', async (id: string) => {
     if (typeof id !== 'string' || !meetingId.test(id)) throw new Error('会议记录无效。');
+    await summaries.forget(id);
     await transcription.trash(id, path => shell.trashItem(path));
     if (meeting.snapshot().latestId === id) meeting.clearNotice();
     publishLibrary();
@@ -488,6 +526,21 @@ async function start() {
   handle('preferences:write-timing', (timing: WriteTiming) => {
     if ((timing !== 'streaming' && timing !== 'sentence') || dictation.snapshot().phase !== 'idle' || timing === saved.writeTiming) return;
     saved.writeTiming = timing;
+    if (timing === 'streaming') saved.textMode = 'original';
+    updatePreferences();
+  }, 'both');
+  handle('preferences:text-mode', (mode: TextMode) => {
+    if (!TEXT_MODES.includes(mode) || dictation.snapshot().phase !== 'idle' || meeting.active) return;
+    saved.textMode = mode;
+    if (mode !== 'original' && saved.writeTiming !== 'sentence') {
+      saved.writeTiming = 'sentence';
+      dictation.showMessage('已切换为整句写入。');
+    }
+    updatePreferences();
+  }, 'both');
+  handle('preferences:translation-language', (language: TranslationLanguage) => {
+    if (!['en', 'zh'].includes(language) || dictation.snapshot().phase !== 'idle' || meeting.active) return;
+    saved.translationLanguage = language;
     updatePreferences();
   }, 'both');
   handle('preferences:dock-on-edge', (enabled: boolean) => {
@@ -549,6 +602,7 @@ async function start() {
   window.webContents.on('render-process-gone', () => {
     if (quitting || window.isDestroyed()) return;
     const id = dictation.snapshot().sessionId;
+    dictation.cancelProcessing();
     if (id) void dictation.complete(id, '', '浮窗已重新启动，请重试听写。');
     window.webContents.reload();
   });
@@ -564,6 +618,8 @@ async function start() {
       return;
     }
     quitting = true;
+    dictation.cancelProcessing();
+    summaries.close();
     timers.forEach(clearTimeout);
     globalShortcut.unregisterAll();
     speech.close();

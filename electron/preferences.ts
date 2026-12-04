@@ -5,6 +5,7 @@ import { AVAILABLE_RECORDING_MODES, DEFAULT_SHORTCUTS, DOCK_SIDES, type DockPlac
 import { normalizeHotword, type Hotword } from '../shared/hotwords';
 import { meetingSources } from '../shared/meeting-contracts';
 import { RECOGNITION_LANGUAGES } from '../shared/speech-contracts';
+import { TEXT_MODES } from '../shared/text-processing';
 
 export type SavedPreferences = Omit<Preferences, 'shortcutActive'> & { allowPrerelease: boolean; hotwords: Hotword[]; position?: { x: number; y: number }; dock?: DockPlacement };
 const shortcutModifiers = ['Ctrl', 'Alt', 'Shift', 'Win'];
@@ -22,6 +23,7 @@ export function loadPreferences(path: string): SavedPreferences {
   const defaults: SavedPreferences = {
     avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, recordingMode: 'dictation', writeTiming: 'sentence', languages: [...RECOGNITION_LANGUAGES],
     dockOnEdge: true, meetingSources: ['microphone'], hotwords: [], allowPrerelease: false,
+    textMode: 'original', translationLanguage: 'en',
   };
   try {
     const saved = JSON.parse(readFileSync(path, 'utf8'));
@@ -41,6 +43,8 @@ export function loadPreferences(path: string): SavedPreferences {
       },
       recordingMode: AVAILABLE_RECORDING_MODES.includes(saved.recordingMode) ? saved.recordingMode : defaults.recordingMode,
       writeTiming: saved.writeTiming === 'streaming' ? saved.writeTiming : defaults.writeTiming,
+      textMode: saved.writeTiming !== 'streaming' && TEXT_MODES.includes(saved.textMode) ? saved.textMode : defaults.textMode,
+      translationLanguage: saved.translationLanguage === 'zh' ? 'zh' : 'en',
       meetingSources: meetingSources(saved.meetingSources),
       dockOnEdge,
       allowPrerelease: saved.allowPrerelease === true,

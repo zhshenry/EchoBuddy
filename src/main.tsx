@@ -5,6 +5,8 @@ import { CaretDown, CaretLeft, CaretRight, ChatCircleDots, Circle, GearSix, Micr
 import { botAvatarChoice, botAvatarColors } from '../shared/bot-avatar';
 import { DEFAULT_SHORTCUTS, type DesktopSnapshot } from '../shared/desktop';
 import { initialMeetingCapture } from '../shared/meeting-contracts';
+import { initialTextService } from '../shared/text-processing';
+import { TextProcessingOptions, TextProcessingResult } from './widget/TextProcessing';
 import { RECOGNITION_LANGUAGES } from '../shared/speech-contracts';
 import { BotAvatar } from './avatars/BotAvatar';
 import { useCapture } from './audio/useCapture';
@@ -22,9 +24,11 @@ const initial: DesktopSnapshot = {
   preferences: {
     avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, shortcutActive: { dictation: true, meeting: true },
     recordingMode: 'dictation', writeTiming: 'sentence', meetingSources: ['microphone'], languages: [...RECOGNITION_LANGUAGES], dockOnEdge: true,
+    textMode: 'original', translationLanguage: 'en',
   },
   update: { current: '', enabled: false, allowPrerelease: false, phase: 'idle', message: '', progress: 0, version: '' },
   dock: null,
+  textService: initialTextService,
 };
 const phaseText = { idle: '待机', preparing: '正在打开麦克风', recording: '录音中', finishing: '正在转写' };
 const meetingPhaseText = { idle: '会议录音', preparing: '准备中', recording: '录音中', saving: '保存中' };
@@ -45,7 +49,7 @@ function DockClock({ startedAt }: { startedAt: number }) {
   return <span className="dock-status" data-long={seconds >= 6000} title={'已录音 ' + elapsed}><Circle size={6} weight="fill" aria-hidden="true" />{elapsed}</span>;
 }
 
-function App({ dictation, meeting: capture, preferences, update, dock }: DesktopSnapshot) {
+function App({ dictation, meeting: capture, preferences, update, dock, textService }: DesktopSnapshot) {
   const [pane, setPane] = useState<Pane>(null);
   const [writingPending, setWritingPending] = useState(false);
   const [dismissed, setDismissed] = useState('');
@@ -58,7 +62,7 @@ function App({ dictation, meeting: capture, preferences, update, dock }: Desktop
   const { levels, lines, draft } = useCapture(dictation, preferences.writeTiming);
   const { pending, message, reveal, clearRevision } = dictation;
   const previousClearRevision = useRef(clearRevision);
-  const hasTranscript = Boolean(pending || lines.length || draft);
+  const hasTranscript = Boolean(pending || lines.length || draft || dictation.textResult);
   const mode = capture.phase !== 'idle' ? 'meeting' : dictation.phase !== 'idle' ? 'dictation' : preferences.recordingMode;
   const meeting = mode === 'meeting';
   const phase = meeting ? (capture.phase === 'saving' ? 'finishing' : capture.phase) : dictation.phase;
@@ -116,8 +120,11 @@ function App({ dictation, meeting: capture, preferences, update, dock }: Desktop
   useLayoutEffect(() => { measureShell.current?.(true); }, [pane, dockInset]);
   useEffect(() => { void desktop.setOverlayPanelOpen(panelOpen); }, [panelOpen]);
   useEffect(() => {
-    if (reveal && pending) setPane('transcript');
-  }, [reveal, pending]);
+    if (reveal && (pending || dictation.textResult)) setPane('transcript');
+  }, [reveal, pending, dictation.textResult]);
+  useEffect(() => {
+    if (dictation.textResult?.status === 'processing') setPane('transcript');
+  }, [dictation.textResult?.status]);
   useEffect(() => {
     const cleared = previousClearRevision.current !== clearRevision;
     previousClearRevision.current = clearRevision;
@@ -173,7 +180,8 @@ function App({ dictation, meeting: capture, preferences, update, dock }: Desktop
 
   const label = phase === 'preparing' ? '取消准备'
     : recording ? (meeting ? '停止会议录音' : '结束录音并写入')
-    : phase === 'finishing' ? (meeting ? '正在保存录音' : '正在转写')
+    : phase === 'finishing' ? (meeting ? '正在保存录音' : dictation.textResult?.status === 'processing'
+      ? dictation.textResult.mode === 'translate' ? '正在翻译' : '正在整理' : '正在转写')
     : meeting ? '开始会议录音' : '开始听写';
   const { color } = botAvatarChoice(preferences.avatar);
   const palette = botAvatarColors.find(item => item.id === color)!;
@@ -261,15 +269,8 @@ function App({ dictation, meeting: capture, preferences, update, dock }: Desktop
             <MeetingSourceOptions sources={meeting && busy ? capture.sources : preferences.meetingSources} busy={busy} />
           </div>
         </section>
-        <section className="settings-section settings-inline-row">
-          <h3>问题反馈</h3>
-          <button type="button" className="inline-feedback-button" onClick={() => {
-            setPane(null);
-            void desktop.openSettings('feedback');
-          }}>
-            前往反馈
-          </button>
-        </section>
+        {!meeting && <TextProcessingOptions preferences={preferences} service={textService} busy={busy} compact
+          openService={() => { setPane(null); void desktop.openSettings('voice'); }} />}
         <UpdateSettings update={update} blocked={updateBlocked} />
       </div>
     </PanelTransition>
@@ -280,7 +281,7 @@ function App({ dictation, meeting: capture, preferences, update, dock }: Desktop
           <button type="button" className="transcript-clear" aria-label="清空本次转写"
             disabled={busy || writingPending || !hasTranscript} onClick={() => void desktop.clearTranscript()}>清空</button>
         </div>
-        <div className="words" ref={liveText} role="log" aria-live="polite">
+        {dictation.textResult ? <TextProcessingResult result={dictation.textResult} /> : <><div className="words" ref={liveText} role="log" aria-live="polite">
           {pending ? <p>{pending}</p> : <>{lines.map((line, i) => <p key={i}>{line}</p>)}{draft && <p className="draft">{draft}</p>}</>}
           {!hasTranscript && <p className="empty">{busy ? '等待语音…' : '暂无转写内容'}</p>}
         </div>
@@ -290,7 +291,7 @@ function App({ dictation, meeting: capture, preferences, update, dock }: Desktop
             void desktop.insertPending().finally(() => setWritingPending(false));
           }}>写入当前光标</button>
           <button type="button" disabled={writingPending} onClick={() => void desktop.copyPending()}>复制文字</button>
-        </div>}
+        </div>}</>}
       </div>
     </PanelTransition>
     {!busy && message && <PanelTransition open={pane !== 'settings' && !capture.message}>
@@ -348,6 +349,7 @@ function Root() {
       desktop.onDictation(value => setSnapshot(old => ({ ...old, dictation: value }))),
       desktop.onMeetingCapture(value => setSnapshot(old => ({ ...old, meeting: value }))),
       desktop.onPreferences(value => setSnapshot(old => ({ ...old, preferences: value }))),
+      desktop.text.onService(value => setSnapshot(old => ({ ...old, textService: value }))),
       desktop.onUpdate(value => setSnapshot(old => ({ ...old, update: value }))),
       desktop.onOverlayDock(value => setSnapshot(old => ({ ...old, dock: value }))),
     ];

@@ -3,6 +3,8 @@ import { FolderOpen, Pause, Play, Trash, Users } from '@phosphor-icons/react';
 import { MEETING_SOURCE_NAMES, type MeetingLibrary, type MeetingLine, type MeetingRecord, type NamedMeetingSpeaker } from '../../shared/meeting-contracts';
 import { MeetingSpeakerMenu, speakerName, type SpeakerSummary } from './MeetingSpeakerMenu';
 import { useInlineName } from './useInlineName';
+import type { TextServiceState } from '../../shared/text-processing';
+import { MeetingSummary } from './MeetingSummary';
 
 const desktop = window.echoBuddy;
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', year: 'numeric' });
@@ -28,7 +30,7 @@ function recordStatus(record: MeetingRecord): string {
   return '转写完成';
 }
 
-export function MeetingRecords({ selected, onSelect }: { selected?: string; onSelect: (id: string) => void }) {
+export function MeetingRecords({ selected, onSelect, textService }: { selected?: string; onSelect: (id: string) => void; textService: TextServiceState }) {
   const [library, setLibrary] = useState<MeetingLibrary | null>(null);
   const layout = useRef<HTMLElement>(null);
   const previousId = useRef<string | undefined>(undefined);
@@ -70,7 +72,7 @@ export function MeetingRecords({ selected, onSelect }: { selected?: string; onSe
         </button>)}
       </section>)}
     </nav>}
-    {record ? <MeetingReview key={record.id} record={record} voiceprintNames={library?.voiceprintNames} />
+    {record ? <MeetingReview key={record.id} record={record} voiceprintNames={library?.voiceprintNames} textService={textService} />
       : <div className="meeting-details meeting-empty" role="status" tabIndex={-1}>
         <strong>{library?.error || (library ? '暂无会议记录' : '正在读取会议记录…')}</strong>
         {library && !library.error && <p>在浮窗的「录音模式」选择「会议录音」，停录后可在这里回看。</p>}
@@ -78,9 +80,15 @@ export function MeetingRecords({ selected, onSelect }: { selected?: string; onSe
   </section>;
 }
 
-function MeetingReview({ record, voiceprintNames }: { record: MeetingRecord; voiceprintNames?: MeetingLibrary['voiceprintNames'] }) {
+function MeetingReview({ record, voiceprintNames, textService }: { record: MeetingRecord; voiceprintNames?: MeetingLibrary['voiceprintNames']; textService: TextServiceState }) {
   const titleEdit = useInlineName(record.title, name => desktop.renameMeeting(record.id, name));
   const [lines, setLines] = useState<MeetingLine[]>([]);
+  const [contentTab, setContentTab] = useState<'transcript' | 'summary'>('transcript');
+  const [sourceLine, setSourceLine] = useState('');
+  const transcriptElement = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (contentTab === 'transcript' && sourceLine) transcriptElement.current?.querySelector<HTMLElement>(`[data-line-id="${CSS.escape(sourceLine)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [contentTab, sourceLine]);
   const [speakerPanel, setSpeakerPanel] = useState<NamedMeetingSpeaker | 'list' | null>(null);
   const [detailError, setDetailError] = useState('');
   const [folderError, setFolderError] = useState('');
@@ -270,7 +278,13 @@ function MeetingReview({ record, voiceprintNames }: { record: MeetingRecord; voi
     </div>
     {playError && <p className="meeting-warning" role="status">{playError}</p>}
     {record.warning && <p className="meeting-warning" role="status">{record.warning}</p>}
-    <section className="meeting-transcript" aria-labelledby="meeting-transcript-title">
+    <div className="meeting-content-tabs" role="tablist" aria-label="会议内容">
+      <button type="button" role="tab" aria-selected={contentTab === 'transcript'} onClick={() => setContentTab('transcript')}>转写原文</button>
+      <button type="button" role="tab" aria-selected={contentTab === 'summary'} onClick={() => setContentTab('summary')}>会议摘要<span className="text-beta">beta</span></button>
+    </div>
+    {contentTab === 'summary' && <MeetingSummary record={record} lines={lines} service={textService}
+      name={speaker => speakerName(speaker, record.speakerNames, voiceprintNames)} onSource={line => { setSourceLine(line.id); setContentTab('transcript'); seek(line.startMs / 1000); }} />}
+    <section className="meeting-transcript" aria-labelledby="meeting-transcript-title" ref={transcriptElement} hidden={contentTab !== 'transcript'}>
       <div className="meeting-transcript-header">
         <h3 id="meeting-transcript-title">转写结果</h3>
         <span role="status">{recordStatus(record)}{progress}</span>
@@ -284,8 +298,8 @@ function MeetingReview({ record, voiceprintNames }: { record: MeetingRecord; voi
           const start = line.startMs / 1000, end = line.endMs / 1000;
           const active = time >= start && time < end;
           const name = speakerName(speaker, record.speakerNames, speakerDefaults);
-          return <li key={line.id}>
-            <div className="meeting-transcript-line" aria-current={active ? 'true' : undefined}>
+          return <li key={line.id} data-line-id={line.id}>
+            <div className="meeting-transcript-line" aria-current={active || sourceLine === line.id ? 'true' : undefined}>
               <button type="button" className="meeting-line-play" aria-label={`从 ${clock(start, true)} 播放`} onClick={() => void play(start)}>
                 <time>{clock(start, true)}</time>
               </button>

@@ -1,6 +1,7 @@
 import type { Hotword, HotwordChange } from './hotwords';
 import type { RecognitionLanguage } from './speech-contracts';
 import type { SpeakerCapture, SpeakerCaptureResult, VoiceprintEnrollment, VoiceprintId, VoiceprintProfile } from './speaker-contracts';
+import type { TextMode, TextResult, TextServiceBridge, TextServiceState, TranslationLanguage } from './text-processing';
 
 export const SHORT_DICTATION_MAX_SECONDS = 120;
 
@@ -14,6 +15,7 @@ export interface DictationState {
   message: string;
   reveal: number;
   clearRevision: number;
+  textResult?: TextResult;
 }
 
 export type RecordingMode = 'dictation' | 'meeting';
@@ -48,6 +50,8 @@ export interface Preferences {
   shortcutActive: Record<RecordingMode, boolean>;
   recordingMode: RecordingMode;
   writeTiming: WriteTiming;
+  textMode: TextMode;
+  translationLanguage: TranslationLanguage;
   meetingSources: MeetingSource[];
   dockOnEdge: boolean;
   languages: RecognitionLanguage[];
@@ -69,12 +73,14 @@ export interface DesktopSnapshot {
   preferences: Preferences;
   update: UpdateStatus;
   dock: OverlayDock;
+  textService: TextServiceState;
 }
 
 export type OverlayPointer = { x: number; y: number } | null;
 export type LanguagePanelAnchor = { left: number; right: number; top: number; bottom: number };
 
 export interface DesktopBridge {
+  text: TextServiceBridge;
   feedback: import('./feedback').FeedbackBridge;
   snapshot(): Promise<DesktopSnapshot>;
   toggle(): Promise<void>;
@@ -119,6 +125,8 @@ export interface DesktopBridge {
   setRecordingMode(mode: RecordingMode): Promise<void>;
   toggleMeetingSource(source: MeetingSource): Promise<void>;
   setWriteTiming(timing: WriteTiming): Promise<void>;
+  setTextMode(mode: TextMode): Promise<void>;
+  setTranslationLanguage(language: TranslationLanguage): Promise<void>;
   setDockOnEdge(value: boolean): Promise<void>;
   toggleLanguage(language: RecognitionLanguage): Promise<void>;
   setAvatar(avatar: string): Promise<boolean>;

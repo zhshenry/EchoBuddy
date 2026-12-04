@@ -11,6 +11,7 @@ import { refreshSettingsDragRegion } from './settings-drag-region';
 import { SpeakerSettings } from './SpeakerSettings';
 import { PrereleaseSetting, UpdateSettings } from './UpdateSettings';
 import { FeedbackPanel } from '../views/FeedbackPanel';
+import { TextProcessingOptions, TextServiceSettings } from './TextProcessing';
 
 const pages = [
   { id: 'voice', label: '语音', icon: Microphone },
@@ -28,7 +29,7 @@ function combination(event: KeyboardEvent): string {
   return [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Win', key].filter(Boolean).join('+');
 }
 
-export function SettingsWindow({ dictation, meeting, preferences, update }: DesktopSnapshot) {
+export function SettingsWindow({ dictation, meeting, preferences, update, textService }: DesktopSnapshot) {
   const desktop = window.echoBuddy;
   const [{ page, meetingId }, setDestination] = useState<SettingsDestination>(() => {
     const [initialPage, id] = window.location.hash.slice(1).split('/', 2);
@@ -116,7 +117,7 @@ export function SettingsWindow({ dictation, meeting, preferences, update }: Desk
         </button>)}
       </nav>
       {page === 'meetings' &&
-        <MeetingRecords selected={meetingId} onSelect={id => setDestination(previous => ({ ...previous, meetingId: id }))} />}
+        <MeetingRecords selected={meetingId} textService={textService} onSelect={id => setDestination(previous => ({ ...previous, meetingId: id }))} />}
       {page !== 'meetings' && <div className="settings-content" key={page} onScroll={() => { if (languagesOpen) void desktop.closeLanguagePanel(); }}>
         {page === 'feedback' && <FeedbackPanel api={desktop.feedback} product="EchoBuddy" context="settings-feedback" />}
         {page === 'voice' && <>
@@ -128,6 +129,8 @@ export function SettingsWindow({ dictation, meeting, preferences, update }: Desk
             <h2>识别语言</h2>
             <LanguageSelector languages={preferences.languages} open={languagesOpen} />
           </section>
+          <TextProcessingOptions preferences={preferences} service={textService} busy={busy} style={voiceTheme} />
+          <TextServiceSettings service={textService} busy={busy} />
           <SpeakerSettings busy={busy} />
           <HotwordSettings languages={preferences.languages} />
         </>}

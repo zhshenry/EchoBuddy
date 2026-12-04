@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FeedbackService, FEEDBACK_ORIGIN } from '../electron/feedback-service';
@@ -127,37 +127,20 @@ test('a history or image failure does not claim a feedback record is gone', t =>
   const id = record.payload.feedbackId;
   const folder = join(directory, 'attachments', id);
   const image = join(folder, '01-shot.png');
-  const probe = join(folder, 'probe');
-  writeFileSync(probe, 'x');
-  chmodSync(folder, 0o555);
-  let blocked = false;
-  try { rmSync(probe); } catch { blocked = true; }
-  chmodSync(folder, 0o755);
-  rmSync(probe, { force: true });
-  if (blocked) {
-    chmodSync(folder, 0o555);
-    try {
-      assert.throws(() => service.remove(id), /无法删除本机反馈图片，记录仍保留。/);
-      assert.equal(service.list()[0]?.payload.feedbackId, id);
-      assert.equal(existsSync(image), true);
-      const stored = JSON.parse(readFileSync(join(directory, 'feedback-history.json'), 'utf8')) as { payload: { feedbackId: string } }[];
-      assert.equal(stored[0]?.payload.feedbackId, id);
-    } finally { chmodSync(folder, 0o755); }
-  }
-  const marker = join(directory, 'write-probe');
-  chmodSync(directory, 0o555);
-  let writeBlocked = false;
-  try { writeFileSync(marker, 'x'); } catch { writeBlocked = true; }
-  chmodSync(directory, 0o700);
-  if (existsSync(marker)) rmSync(marker);
-  if (writeBlocked) {
-    chmodSync(directory, 0o555);
-    try { assert.throws(() => service.remove(id), /无法更新本机反馈记录，请重试。/); }
-    finally { chmodSync(directory, 0o700); }
-    assert.equal(service.list()[0]?.payload.feedbackId, id);
-    assert.equal(existsSync(image), true);
-  }
-  assert.equal(blocked || writeBlocked, true);
+  // Directory chmod cannot deny deletion on Windows (or for a privileged Unix runner).
+  // Inject the attachment failure, then use a real path collision for the history write.
+  const removal = t.mock.method(service as unknown as { removeAttachments(id: string): void }, 'removeAttachments', () => { throw new Error('attachment deletion denied'); });
+  assert.throws(() => service.remove(id), /无法删除本机反馈图片，记录仍保留。/);
+  assert.equal(service.list()[0]?.payload.feedbackId, id);
+  assert.equal(existsSync(image), true);
+  const stored = JSON.parse(readFileSync(join(directory, 'feedback-history.json'), 'utf8')) as { payload: { feedbackId: string } }[];
+  assert.equal(stored[0]?.payload.feedbackId, id);
+  removal.mock.restore();
+  mkdirSync(join(directory, 'feedback-history.json.tmp'));
+  assert.throws(() => service.remove(id), /无法更新本机反馈记录，请重试。/);
+  assert.equal(service.list()[0]?.payload.feedbackId, id);
+  assert.equal(existsSync(image), true);
+  assert.deepEqual(JSON.parse(readFileSync(join(directory, 'feedback-history.json'), 'utf8')), stored);
 });
 
 test('large diagnostic metadata is bounded before the user previews the exact upload', t => {

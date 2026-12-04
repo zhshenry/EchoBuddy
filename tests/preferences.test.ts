@@ -35,8 +35,20 @@ test('legacy settings keep the shortcut, avatar, and overlay position', t => {
   assert.deepEqual(loadPreferences(file), {
     ...legacy, shortcuts: { dictation: 'F8', meeting: 'Ctrl+Alt+Shift+R' },
     recordingMode: 'dictation', writeTiming: 'sentence', dockOnEdge: true, languages: [...RECOGNITION_LANGUAGES],
-    meetingSources: ['microphone'], hotwords: [], allowPrerelease: false,
+    meetingSources: ['microphone'], hotwords: [], allowPrerelease: false, textMode: 'original', translationLanguage: 'en',
   });
+});
+
+test('text processing stays opt-in, persists its language, and migrates streaming to original', t => {
+  const file = testSettings(t);
+  const defaults = loadPreferences(file);
+  assert.equal(defaults.textMode, 'original');
+  savePreferences(file, { ...defaults, textMode: 'translate', translationLanguage: 'zh' });
+  assert.equal(loadPreferences(file).textMode, 'translate');
+  assert.equal(loadPreferences(file).translationLanguage, 'zh');
+  writeFileSync(file, JSON.stringify({ ...defaults, textMode: 'tidy', writeTiming: 'streaming', translationLanguage: 'invalid' }));
+  assert.equal(loadPreferences(file).textMode, 'original');
+  assert.equal(loadPreferences(file).translationLanguage, 'en');
 });
 
 test('the two mode shortcuts persist independently and fall back independently', t => {

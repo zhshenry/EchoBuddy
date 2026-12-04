@@ -8,6 +8,21 @@ function listen<T>(channel: string, callback: (value: T) => void): () => void {
 }
 
 const bridge: DesktopBridge = {
+  text: {
+    service: () => ipcRenderer.invoke('text:service'),
+    saveService: draft => ipcRenderer.invoke('text:save-service', draft),
+    testService: draft => ipcRenderer.invoke('text:test-service', draft),
+    cancelDictation: () => ipcRenderer.invoke('text:cancel'),
+    retryDictation: () => ipcRenderer.invoke('text:retry'),
+    useOriginal: () => ipcRenderer.invoke('text:use-original'),
+    copyResult: original => ipcRenderer.invoke('text:copy', original),
+    summary: id => ipcRenderer.invoke('text:summary', id),
+    generateSummary: id => ipcRenderer.invoke('text:generate-summary', id),
+    cancelSummary: id => ipcRenderer.invoke('text:cancel-summary', id),
+    copySummary: id => ipcRenderer.invoke('text:copy-summary', id),
+    onService: callback => listen('text:service-state', callback),
+    onSummary: callback => listen('text:summary', callback),
+  },
   feedback: {
     prepare: (description, page, images) => ipcRenderer.invoke('feedback:prepare', description, page, images),
     list: () => ipcRenderer.invoke('feedback:list'), remove: id => ipcRenderer.invoke('feedback:remove', id),
@@ -60,6 +75,8 @@ const bridge: DesktopBridge = {
   setRecordingMode: mode => ipcRenderer.invoke('preferences:recording-mode', mode),
   toggleMeetingSource: source => ipcRenderer.invoke('preferences:meeting-source', source),
   setWriteTiming: timing => ipcRenderer.invoke('preferences:write-timing', timing),
+  setTextMode: mode => ipcRenderer.invoke('preferences:text-mode', mode),
+  setTranslationLanguage: language => ipcRenderer.invoke('preferences:translation-language', language),
   setDockOnEdge: value => ipcRenderer.invoke('preferences:dock-on-edge', value),
   toggleLanguage: language => ipcRenderer.invoke('preferences:toggle-language', language),
   setAvatar: avatar => ipcRenderer.invoke('preferences:avatar', avatar),
