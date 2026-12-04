@@ -77,6 +77,13 @@ export function feedbackStatus(record: FeedbackRecord): string {
   if (record.progress === 'closed') return '已结束处理';
   return '已提交，待处理';
 }
+
+/** Whether a saved record's remote status can be queried without sending again. */
+export function feedbackCanRefreshStatus(record: FeedbackRecord): boolean {
+  if (record.status === 'pending' || record.status === 'submitted') return true;
+  const state = record.handoff?.state;
+  return record.status === 'local' && (state === 'sent' || state === 'sending' || state === 'unconfirmed');
+}
 export function redactFeedback(value: string): string {
   return value
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[private key removed]')
