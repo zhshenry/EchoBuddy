@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, net, protocol, screen, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, net, protocol, safeStorage, screen, session, shell, Tray } from 'electron';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
@@ -6,8 +6,9 @@ import { pathToFileURL } from 'node:url';
 import { autoUpdater } from 'electron-updater';
 import { isBotAvatar } from '../shared/bot-avatar';
 import { AVAILABLE_RECORDING_MODES, resolveSettingsPage, type LanguagePanelAnchor, type Preferences, type RecordingMode, type SettingsDestination, type SettingsPage, type WriteTiming } from '../shared/desktop';
-import { MEETING_SOURCES, type MeetingLibrary, type MeetingSource } from '../shared/meeting-contracts';
-import type { SpeakerCapture } from '../shared/speaker-contracts';
+import { hotwordKey, normalizeHotword, supportsHotwords, type Hotword, type HotwordChange } from '../shared/hotwords';
+import { MEETING_SOURCES, type MeetingLibrary, type MeetingSource, type MeetingSpeaker } from '../shared/meeting-contracts';
+import type { SpeakerCapture, VoiceprintEnrollment, VoiceprintId } from '../shared/speaker-contracts';
 import { RECOGNITION_LANGUAGES, type RecognitionLanguage } from '../shared/speech-contracts';
 import { Dictation } from './dictation';
 import { meetingAudio } from './meeting/audio-response';
@@ -16,11 +17,16 @@ import { MeetingStore, meetingId } from './meeting/store';
 import { MeetingTranscription } from './meeting/transcription';
 import { createOverlay } from './overlay';
 import { fitOverlay } from './overlay-position';
-import { loadPreferences, savePreferences, validShortcut } from './preferences';
+import { loadPreferences, normalizeShortcut, savePreferences } from './preferences';
 import { SpeechEngine } from './speech/engine';
 import { SpeakerSession } from './speech/speaker-session';
 import { AppUpdates, releasesUrl } from './updater';
 import { WindowsInput } from './windows-input';
+import { registerFeedbackIpc } from './feedback-ipc';
+import { recordFeedbackEvent } from './feedback-service';
+import { TEXT_MODES, type TextMode, type TranslationLanguage, type TextServiceDraft } from '../shared/text-processing';
+import { TextService } from './text-service';
+import { MeetingSummaries, formatMeetingSummary } from './meeting/summary';
 
 const uiUrl = 'echobuddy://app/index.html';
 const settingsUrl = uiUrl + '?view=settings';
@@ -41,10 +47,22 @@ async function start() {
   const icon = join(appPath, 'assets/icon.ico');
   const preferencesPath = join(app.getPath('userData'), 'settings.json');
   const saved = loadPreferences(preferencesPath);
+  const textService = new TextService(join(app.getPath('userData'), 'text-service.json'), {
+    encrypt: value => safeStorage.encryptStringAsync(value),
+    decrypt: async value => (await safeStorage.decryptStringAsync(value)).result,
+  }, (input, init) => net.fetch(String(input), init));
+  await textService.load();
   const meetingStore = new MeetingStore(join(process.env.LOCALAPPDATA || join(app.getPath('home'), 'AppData', 'Local'), 'EchoBuddy', 'Meetings'));
-  function persist() {
-    try { savePreferences(preferencesPath, saved); }
-    catch (error) { console.error('EchoBuddy preferences could not be saved', error); }
+  function persist(): boolean {
+    try { savePreferences(preferencesPath, saved); return true; }
+    catch (error) { console.error('EchoBuddy preferences could not be saved', error); return false; }
+  }
+  function saveHotwords(hotwords: Hotword[]): HotwordChange {
+    const previous = saved.hotwords;
+    saved.hotwords = hotwords;
+    if (persist()) return { hotwords };
+    saved.hotwords = previous;
+    return { error: '无法保存热词，请重试。' };
   }
 
   protocol.handle('echobuddy', request => {
@@ -72,6 +90,7 @@ async function start() {
   });
   const { window } = overlay;
   let settingsWindow: BrowserWindow | undefined;
+  registerFeedbackIpc('echobuddy', () => settingsWindow?.webContents, settingsUrl);
   let languageWindow: BrowserWindow | undefined;
   let settingsDestination: SettingsDestination = { page: 'voice' };
   const say = (channel: string, value?: unknown) => {
@@ -148,22 +167,19 @@ async function start() {
     if (quitting) return;
     closeLanguagePanel();
     settingsDestination = { page, meetingId: id };
-    if (settingsWindow?.isMinimized()) settingsWindow.restore();
-    const current = settingsWindow?.getBounds();
-    const { workArea } = screen.getDisplayMatching(current ?? window.getBounds());
-    const [width, height] = page === 'meetings' ? [960, 580] : [640, 456];
-    const center = current ?? workArea;
-    const bounds = fitOverlay({
-      x: center.x + (center.width - width) / 2,
-      y: center.y + (center.height - height) / 2,
-      width, height,
-    }, workArea);
     if (settingsWindow) {
-      if (current && (bounds.width !== current.width || bounds.height !== current.height)) settingsWindow.setBounds(bounds);
+      if (settingsWindow.isMinimized()) settingsWindow.restore();
       settingsWindow.webContents.send('settings:page', settingsDestination);
       settingsWindow.show();
       return;
     }
+    const { workArea } = screen.getDisplayMatching(window.getBounds());
+    const width = 960, height = 580;
+    const bounds = fitOverlay({
+      x: workArea.x + (workArea.width - width) / 2,
+      y: workArea.y + (workArea.height - height) / 2,
+      width, height,
+    }, workArea);
     const target = settingsWindow = new BrowserWindow({
       ...bounds, show: false, frame: false, transparent: true, resizable: false,
       maximizable: false, fullscreenable: false, title: 'EchoBuddy 设置', icon,
@@ -192,14 +208,17 @@ async function start() {
   let loadingMeetings: Promise<void> | undefined;
   let libraryError = '';
   function library(): MeetingLibrary {
-    return { records: meetingStore.list(), error: libraryError };
+    const voiceprintNames = Object.fromEntries(speaker.listProfiles().map(({ id, name }) => [id, name]));
+    return { records: meetingStore.list(), error: libraryError, voiceprintNames };
   }
   function publishLibrary() {
     if (settingsDestination.page === 'meetings' && settingsWindow && !settingsWindow.isDestroyed()) {
       settingsWindow.webContents.send('meeting:library', library());
     }
   }
-  const transcription = new MeetingTranscription(meetingStore, new SpeechEngine(speechDirectory), () => speaker.voiceprint, publishLibrary);
+  const transcription = new MeetingTranscription(meetingStore, new SpeechEngine(speechDirectory), () => speaker.voiceprints, publishLibrary);
+  const summaries = new MeetingSummaries(meetingStore, id => transcription.detail(id), textService,
+    () => Object.fromEntries(speaker.listProfiles().map(({ id, name }) => [id, name])), value => say('text:summary', value));
   function prepareMeetings(): Promise<void> {
     if (!loadingMeetings) {
       loadingMeetings = meetingStore.load().then(() => {
@@ -243,16 +262,17 @@ async function start() {
     overlay.setAttention(!!(value.pending || value.message || meeting.snapshot().message));
     say('dictation:state', value);
   }, text => clipboard.writeText(text));
-  let editing = false;
+  let editing: RecordingMode | null = null;
   const updateEnabled = app.isPackaged && existsSync(join(process.resourcesPath, 'app-update.yml'));
   const updates = new AppUpdates(app.getVersion(), updateEnabled ? autoUpdater : null, value => say('update:state', value),
-    () => editing || speaker.active || meeting.active || dictation.blocksInstall());
+    () => editing !== null || speaker.active || meeting.active || dictation.blocksInstall(), saved.allowPrerelease);
 
-  let shortcutActive = false;
+  const shortcutActive: Preferences['shortcutActive'] = { dictation: false, meeting: false };
   let quitting = false;
   const prefs = (): Preferences => ({
-    avatar: saved.avatar, shortcut: saved.shortcut, shortcutActive,
+    avatar: saved.avatar, shortcuts: saved.shortcuts, shortcutActive,
     recordingMode: saved.recordingMode, writeTiming: saved.writeTiming, meetingSources: saved.meetingSources,
+    textMode: saved.textMode, translationLanguage: saved.translationLanguage,
     languages: saved.languages, dockOnEdge: saved.dockOnEdge,
   });
   function updatePreferences() {
@@ -261,37 +281,57 @@ async function start() {
     say('preferences:state', value);
     languageWindow?.webContents.send('preferences:state', value);
   }
-  const register = (value: string) => {
-    try { return globalShortcut.register(value.replace('Win+', 'Super+'), toggle); }
+  function registerShortcut(mode: RecordingMode, value = saved.shortcuts[mode]): boolean {
+    try { return globalShortcut.register(value.replace('Win+', 'Super+'), () => toggle(mode)); }
     catch { return false; }
-  };
-  function toggle() {
+  }
+  function registerShortcuts() {
+    for (const mode of AVAILABLE_RECORDING_MODES) {
+      if (!shortcutActive[mode]) shortcutActive[mode] = registerShortcut(mode);
+    }
+  }
+  function toggle(requested?: RecordingMode) {
     if (quitting || editing || speaker.active || updates.isInstalling()) return;
+    const active = meeting.active ? 'meeting' : dictation.snapshot().phase !== 'idle' ? 'dictation' : null;
+    if (requested && active && requested !== active) return;
+    const mode = active ?? requested ?? saved.recordingMode;
     closeLanguagePanel();
     if (!window.isVisible()) window.showInactive();
-    const state = dictation.snapshot();
-    if (meeting.active || (saved.recordingMode === 'meeting' && state.phase === 'idle')) {
+    if (mode === 'meeting') {
       if (meeting.active) meeting.stop();
       else meeting.start(saved.meetingSources, saved.languages.length === 1 ? saved.languages[0] : 'auto');
       return;
     }
-    dictation.toggle(shortcutActive ? saved.shortcut : undefined, saved.writeTiming);
+    dictation.toggle(shortcutActive.dictation ? saved.shortcuts.dictation : undefined, saved.writeTiming,
+      supportsHotwords(saved.languages) ? saved.hotwords : [], textService.prepare(saved.textMode, saved.translationLanguage,
+        [...saved.hotwords.map(word => word.text), ...speaker.listProfiles().map(profile => profile.name)]));
   }
   function finishShortcut(value?: string): string | null {
-    if (!editing) return null;
-    editing = false;
+    const mode = editing;
+    if (!mode) return null;
+    editing = null;
     let error = null;
-    if (value && !validShortcut(value)) error = '请选择一个组合键或 F1～F12。';
-    else if (value) {
-      shortcutActive = register(value);
-      if (shortcutActive) { saved.shortcut = value; persist(); }
-      else error = '这个快捷键已被占用，原设置已保留。';
+    if (value !== undefined) {
+      const shortcut = normalizeShortcut(value);
+      if (!shortcut) error = '请选择一个组合键或 F1～F12。';
+      else if (AVAILABLE_RECORDING_MODES.some(other => other !== mode && saved.shortcuts[other] === shortcut)) {
+        error = '短听写和会议录音需要不同的快捷键。';
+      } else if (registerShortcut(mode, shortcut)) {
+        const previous = saved.shortcuts[mode];
+        saved.shortcuts[mode] = shortcut;
+        if (persist()) shortcutActive[mode] = true;
+        else {
+          saved.shortcuts[mode] = previous;
+          globalShortcut.unregister(shortcut.replace('Win+', 'Super+'));
+          error = '无法保存快捷键，原设置已保留。';
+        }
+      } else error = '这个快捷键已被占用，原设置已保留。';
     }
-    if (!shortcutActive) shortcutActive = register(saved.shortcut);
+    registerShortcuts();
     say('preferences:state', prefs());
     return error;
   }
-  shortcutActive = register(saved.shortcut);
+  registerShortcuts();
 
   type WindowScope = 'overlay' | 'settings' | 'both' | 'all';
   function authorizedWindow(event: IpcMainInvokeEvent, from: WindowScope): BrowserWindow {
@@ -309,13 +349,16 @@ async function start() {
   function handle<Args extends unknown[]>(channel: string, action: (...args: Args) => unknown, from: WindowScope = 'overlay') {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args) => {
       authorizedWindow(event, from);
-      return action(...args as Args);
+      return Promise.resolve().then(() => action(...args as Args)).then(value => {
+        if (['dictation:toggle', 'dictation:complete', 'dictation:insert-pending', 'dictation:copy', 'meeting:stop', 'meeting:retry', 'meeting:delete', 'meeting:rename'].includes(channel)) recordFeedbackEvent({ stage: channel, status: 'completed' });
+        return value;
+      }, error => { recordFeedbackEvent({ stage: channel, status: 'failed', errorCode: 'OPERATION_FAILED' }); throw error; });
     });
   }
   handle('desktop:snapshot', () => ({
-    dictation: dictation.snapshot(), meeting: meeting.snapshot(), update: updates.snapshot(), preferences: prefs(), dock: overlay.snapshot(),
+    dictation: dictation.snapshot(), meeting: meeting.snapshot(), update: updates.snapshot(), preferences: prefs(), dock: overlay.snapshot(), textService: textService.state(),
   }), 'all');
-  handle('dictation:toggle', toggle);
+  handle('dictation:toggle', () => toggle());
   handle('dictation:recording', (id: string) => dictation.recording(id));
   handle('dictation:transcribe', (id: string, audio: Uint8Array) => dictation.transcribe(id, audio));
   handle('dictation:write-progress', (id: string, text: string) => {
@@ -326,7 +369,33 @@ async function start() {
   });
   handle('dictation:insert-pending', () => dictation.insertPending());
   handle('dictation:copy', () => dictation.copyPending());
+  handle('dictation:clear-transcript', () => dictation.clearTranscript());
   handle('dictation:clear-message', () => dictation.showMessage(''));
+  handle('text:service', () => textService.state(), 'both');
+  handle('text:save-service', async (draft: TextServiceDraft) => {
+    if (dictation.snapshot().phase !== 'idle' || meeting.active) throw new Error('本次录音或文字处理结束后可更改模型配置。');
+    const state = await textService.save(draft);
+    say('text:service-state', state);
+    return state;
+  }, 'settings');
+  handle('text:test-service', (draft: TextServiceDraft) => textService.test(draft), 'settings');
+  handle('text:cancel', () => dictation.cancelProcessing());
+  handle('text:use-original', () => dictation.useOriginal());
+  handle('text:copy', (original: boolean) => dictation.copyResult(original === true));
+  handle('text:retry', () => {
+    const mode = dictation.snapshot().textResult?.mode;
+    const processor = mode && textService.prepare(mode, saved.translationLanguage,
+      [...saved.hotwords.map(word => word.text), ...speaker.listProfiles().map(profile => profile.name)]);
+    if (processor) return dictation.retryProcessing(processor);
+  });
+  handle('text:summary', (id: string) => summaries.state(id), 'settings');
+  handle('text:generate-summary', (id: string) => summaries.generate(id), 'settings');
+  handle('text:cancel-summary', (id: string) => summaries.cancel(id), 'settings');
+  handle('text:copy-summary', async (id: string) => {
+    const [{ summary }, detail] = await Promise.all([summaries.state(id), transcription.detail(id)]);
+    if (summary && detail) clipboard.writeText(formatMeetingSummary(summary, detail.record, detail.lines,
+      Object.fromEntries(speaker.listProfiles().map(({ id, name }) => [id, name]))));
+  }, 'settings');
   handle('meeting:clear-notice', () => meeting.clearNotice());
   handle('meeting:open', (id?: string) => {
     if (id !== undefined && (typeof id !== 'string' || !meetingStore.get(id)?.durationMs)) return;
@@ -338,6 +407,25 @@ async function start() {
     return library();
   }, 'settings');
   handle('meeting:detail', (id: string) => transcription.detail(id), 'settings');
+  handle('meeting:rename', async (id: string, title: string) => {
+    if (typeof id !== 'string' || !meetingStore.get(id)?.durationMs) throw new Error('找不到这场会议。');
+    const name = typeof title === 'string' ? title.trim() : '';
+    if (!name) throw new Error('会议名称不能为空。');
+    await meetingStore.update(id, { title: name });
+    publishLibrary();
+  }, 'settings');
+  handle('meeting:rename-speaker', async (id: string, speaker: MeetingSpeaker, name: string | null) => {
+    if (typeof id !== 'string') throw new Error('找不到这场会议。');
+    await meetingStore.renameSpeaker(id, speaker, name);
+    publishLibrary();
+  }, 'settings');
+  handle('meeting:delete', async (id: string) => {
+    if (typeof id !== 'string' || !meetingId.test(id)) throw new Error('会议记录无效。');
+    await summaries.forget(id);
+    await transcription.trash(id, path => shell.trashItem(path));
+    if (meeting.snapshot().latestId === id) meeting.clearNotice();
+    publishLibrary();
+  }, 'settings');
   handle('meeting:retry', (id: string) => transcription.retry(id), 'settings');
   handle('meeting:folder', async (id: string) => {
     if (typeof id !== 'string' || !meetingStore.get(id)?.durationMs) return '找不到这场会议的录音。';
@@ -347,6 +435,7 @@ async function start() {
   handle('overlay:resize', overlay.resize);
   handle('overlay:track-pointer', (enabled: boolean) => overlay.trackPointer(enabled === true));
   handle('overlay:expand', overlay.expand);
+  handle('overlay:compact-drag', overlay.dragCompact);
   handle('overlay:dock-motion-finished', overlay.finishDockMotion);
   handle('overlay:panel-open', (open: boolean) => overlay.setPanelOpen(open === true));
   ipcMain.handle('languages:toggle-panel', (event, anchor: LanguagePanelAnchor, keyboard: boolean) =>
@@ -356,12 +445,39 @@ async function start() {
   handle('settings:destination', () => settingsDestination, 'settings');
   handle('settings:minimize', () => settingsWindow?.minimize(), 'settings');
   handle('settings:close', () => settingsWindow?.close(), 'settings');
-  handle('speaker:profile', () => speaker.enrolled, 'settings');
-  handle('speaker:begin', (mode: SpeakerCapture) =>
-    editing || meeting.active || updates.isInstalling() || dictation.snapshot().phase !== 'idle' ? null : speaker.begin(mode), 'settings');
-  handle('speaker:finish', (id: string, audio: Uint8Array) => speaker.finish(id, audio), 'settings');
+  handle('speaker:profiles', () => speaker.listProfiles(), 'settings');
+  handle('speaker:rename', (id: VoiceprintId, name: unknown) => {
+    const profiles = speaker.renameProfile(id, name);
+    publishLibrary();
+    return profiles;
+  }, 'settings');
+  handle('speaker:begin', (mode: SpeakerCapture, target?: VoiceprintEnrollment) =>
+    editing || meeting.active || updates.isInstalling() || dictation.snapshot().phase !== 'idle' ? null : speaker.begin(mode, target), 'settings');
+  handle('speaker:finish', async (id: string, audio: Uint8Array) => {
+    const result = await speaker.finish(id, audio);
+    if (result.type === 'enrollment' && result.saved) publishLibrary();
+    return result;
+  }, 'settings');
   handle('speaker:cancel', (keepSamples?: boolean) => speaker.cancel(keepSamples === true), 'settings');
-  handle('speaker:delete', () => speaker.deleteProfile(), 'settings');
+  handle('speaker:delete', (id: VoiceprintId) => {
+    const profiles = speaker.deleteProfile(id);
+    publishLibrary();
+    return profiles;
+  }, 'settings');
+  handle('hotwords:list', () => saved.hotwords, 'settings');
+  handle('hotwords:save', (value: unknown, previous?: string): HotwordChange => {
+    const word = normalizeHotword(value);
+    if (!word) return { error: '请输入包含文字或数字的热词。' };
+    const index = saved.hotwords.findIndex(item => item.text === previous);
+    if (previous !== undefined && index < 0) return { error: '这条热词已更改，请重新打开语音设置。' };
+    const used = new Set(saved.hotwords.flatMap((item, i) => i === index ? [] : [item.text, ...item.aliases]).map(hotwordKey));
+    if ([word.text, ...word.aliases].some(text => used.has(hotwordKey(text)))) return { error: '这个词或误写已在其他热词中使用。' };
+    const hotwords = [...saved.hotwords];
+    if (index < 0) hotwords.push(word);
+    else hotwords[index] = word;
+    return saveHotwords(hotwords);
+  }, 'settings');
+  handle('hotwords:delete', (text: string) => saveHotwords(saved.hotwords.filter(word => word.text !== text)), 'settings');
   handle('preferences:recording-mode', (mode: RecordingMode) => {
     if (!AVAILABLE_RECORDING_MODES.includes(mode) || meeting.active || dictation.snapshot().phase !== 'idle' || mode === saved.recordingMode) return;
     saved.recordingMode = mode;
@@ -377,6 +493,21 @@ async function start() {
   handle('preferences:write-timing', (timing: WriteTiming) => {
     if ((timing !== 'streaming' && timing !== 'sentence') || dictation.snapshot().phase !== 'idle' || timing === saved.writeTiming) return;
     saved.writeTiming = timing;
+    if (timing === 'streaming') saved.textMode = 'original';
+    updatePreferences();
+  }, 'both');
+  handle('preferences:text-mode', (mode: TextMode) => {
+    if (!TEXT_MODES.includes(mode) || dictation.snapshot().phase !== 'idle' || meeting.active) return;
+    saved.textMode = mode;
+    if (mode !== 'original' && saved.writeTiming !== 'sentence') {
+      saved.writeTiming = 'sentence';
+      dictation.showMessage('已切换为整句写入。');
+    }
+    updatePreferences();
+  }, 'both');
+  handle('preferences:translation-language', (language: TranslationLanguage) => {
+    if (!['en', 'zh'].includes(language) || dictation.snapshot().phase !== 'idle' || meeting.active) return;
+    saved.translationLanguage = language;
     updatePreferences();
   }, 'both');
   handle('preferences:dock-on-edge', (enabled: boolean) => {
@@ -398,15 +529,24 @@ async function start() {
     updatePreferences();
     return true;
   }, 'settings');
-  handle('preferences:begin-shortcut', () => {
-    if (editing || speaker.active || meeting.active || updates.isInstalling() || dictation.snapshot().phase !== 'idle') return false;
+  handle('preferences:begin-shortcut', (mode: RecordingMode) => {
+    if (!AVAILABLE_RECORDING_MODES.includes(mode) || editing || speaker.active || meeting.active || updates.isInstalling() ||
+        dictation.snapshot().phase !== 'idle') return false;
     globalShortcut.unregisterAll();
-    shortcutActive = false;
-    editing = true;
+    for (const item of AVAILABLE_RECORDING_MODES) shortcutActive[item] = false;
+    editing = mode;
     return true;
   }, 'settings');
   handle('preferences:finish-shortcut', finishShortcut, 'settings');
   handle('update:check', () => updates.check(), 'both');
+  handle('update:prerelease', (value: unknown) => {
+    if (typeof value !== 'boolean' || updates.isInstalling()) return false;
+    if (value === saved.allowPrerelease) return true;
+    const previous = saved.allowPrerelease;
+    saved.allowPrerelease = value;
+    if (!persist()) { saved.allowPrerelease = previous; return false; }
+    return updates.setAllowPrerelease(value);
+  }, 'settings');
   handle('update:install', () => updates.install(), 'both');
   handle('update:releases', () => shell.openExternal(releasesUrl), 'settings');
 
@@ -429,6 +569,7 @@ async function start() {
   window.webContents.on('render-process-gone', () => {
     if (quitting || window.isDestroyed()) return;
     const id = dictation.snapshot().sessionId;
+    dictation.cancelProcessing();
     if (id) void dictation.complete(id, '', '浮窗已重新启动，请重试听写。');
     window.webContents.reload();
   });
@@ -444,6 +585,8 @@ async function start() {
       return;
     }
     quitting = true;
+    dictation.cancelProcessing();
+    summaries.close();
     timers.forEach(clearTimeout);
     globalShortcut.unregisterAll();
     speech.close();

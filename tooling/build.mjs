@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { rcUpdaterPlugin } from './rc-updater.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const programFiles = process.env['ProgramFiles(x86)'] || 'C:/Program Files (x86)';
@@ -51,6 +52,7 @@ await build({
   entryPoints: { main: 'electron/main.ts', preload: 'electron/preload.ts', 'speech-worker': 'electron/speech/speech-worker.ts' },
   outdir: 'dist-electron', outExtension: { '.js': '.cjs' },
   bundle: true, platform: 'node', format: 'cjs', target: 'node24',
-  external: ['electron', 'electron-updater', 'sherpa-onnx-node'],
+  external: ['electron', 'sherpa-onnx-node'],
+  plugins: [rcUpdaterPlugin],
   logLevel: 'info',
 });

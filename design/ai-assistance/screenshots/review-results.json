@@ -1,0 +1,48 @@
+{
+  "browser": "Isolated headless Chrome via CDP; IAB launch failed with HRESULT 0x800705AA",
+  "viewport": [
+    1280,
+    900
+  ],
+  "compactViewport": [
+    820,
+    900
+  ],
+  "checks": [
+    "original is the initial mode",
+    "processing beta badge is beside the widget label",
+    "floating widget has no feedback entry",
+    "tidied result writes once",
+    "switching result tabs never reinserts",
+    "translation reveals language choice",
+    "translation produces English",
+    "cancelled translation cannot write a late result",
+    "failed translation preserves original without insertion",
+    "explicit original fallback inserts once",
+    "moved caret retains processed text",
+    "manual insertion completes retained result",
+    "voice processing keeps the same beta badge",
+    "feedback remains in the settings sidebar",
+    "LLM service scope and local speech are explicit",
+    "streaming switches to original",
+    "AI switches to sentence timing",
+    "voice first row uses canonical type scale",
+    "saving config returns to same page",
+    "removing AI keeps the voice settings available",
+    "original dictation works without AI configuration",
+    "Escape closes service dialog",
+    "meeting uses the same window size",
+    "summary links to real transcript IDs",
+    "source click locates transcript and playback",
+    "cancelled regeneration preserves the previous summary",
+    "failed regeneration preserves previous results",
+    "summary failure leaves transcript available",
+    "compact settings has no horizontal overflow",
+    "compact meeting keeps controls inside the window",
+    "narrow meeting remains horizontally contained",
+    "prototype makes no external service requests"
+  ],
+  "consoleErrors": [],
+  "externalRequests": [],
+  "final": "passed"
+}

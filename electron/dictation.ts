@@ -1,15 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { SHORT_DICTATION_MAX_SECONDS, type DictationState, type WriteTiming } from '../shared/desktop';
+import type { Hotword } from '../shared/hotwords';
 import type { SpeechEngine } from './speech/engine';
-import type { WindowsInput, WriteResult } from './windows-input';
+import type { CaptureResult, WindowsInput, WriteResult } from './windows-input';
+import { recordFeedbackEvent } from './feedback-service';
+import type { TextResult } from '../shared/text-processing';
+import { textServiceMessage, type DictationProcessor } from './text-service';
 
 type Streaming = { written: string; writes: Promise<void>; failure?: Exclude<WriteResult, 'written'> };
-type Session = { id: string; target: Promise<boolean>; completing: boolean; stopTimer?: NodeJS.Timeout; stream?: Streaming };
+type Session = { id: string; target: Promise<CaptureResult>; completing: boolean; hotwords: readonly Hotword[]; stopTimer?: NodeJS.Timeout; stream?: Streaming;
+  processor?: DictationProcessor; abort?: AbortController; useOriginal?: boolean };
 
 export class Dictation {
-  private state: DictationState = { phase: 'idle', sessionId: null, recordingStartedAt: null, pending: '', message: '', reveal: 0 };
+  private state: DictationState = { phase: 'idle', sessionId: null, recordingStartedAt: null, hotwordsActive: false, pending: '', message: '', reveal: 0, clearRevision: 0 };
   private session?: Session;
   private writing = false;
+  private retryAbort?: AbortController;
 
   constructor(
     private readonly engine: Pick<SpeechEngine, 'begin' | 'transcribe' | 'end'>,
@@ -21,21 +27,25 @@ export class Dictation {
   snapshot(): DictationState { return this.state; }
   blocksInstall(): boolean { return this.state.phase !== 'idle' || this.writing || !!this.state.pending; }
 
-  toggle(shortcut?: string, timing: WriteTiming = 'sentence'): void {
+  toggle(shortcut?: string, timing: WriteTiming = 'sentence', hotwords: readonly Hotword[] = [], processor?: DictationProcessor): void {
     if (this.state.phase === 'finishing' || this.writing) return;
     if (this.session) {
       clearTimeout(this.session.stopTimer);
+      recordFeedbackEvent({ stage: 'dictation:stop', status: 'requested', operationId: this.session.id });
       this.set({ phase: 'finishing' });
       return;
     }
     const id = randomUUID();
     const streaming = timing === 'streaming';
+    recordFeedbackEvent({ stage: 'dictation:start', status: timing, operationId: id });
     this.session = {
-      id, target: this.input.capture(shortcut, streaming).catch(() => false), completing: false,
+      id, target: this.input.capture(shortcut, streaming).catch(() => 'unavailable' as const), completing: false,
+      hotwords: structuredClone(hotwords),
       stream: streaming ? { written: '', writes: Promise.resolve() } : undefined,
+      processor: streaming ? undefined : processor,
     };
     this.engine.begin(id);
-    this.set({ sessionId: id, phase: 'preparing', pending: '', message: '' });
+    this.set({ sessionId: id, phase: 'preparing', hotwordsActive: hotwords.length > 0, pending: '', message: '', textResult: undefined });
   }
 
   recording(id: string): void {
@@ -50,7 +60,7 @@ export class Dictation {
 
   transcribe(id: string, audio: Uint8Array): Promise<string> {
     if (id !== this.session?.id || this.session.completing) return Promise.reject(new Error('本次听写已结束。'));
-    return this.engine.transcribe(id, audio);
+    return this.engine.transcribe(id, audio, this.session.hotwords);
   }
 
   writeProgress(id: string, text: string): Promise<void> | undefined {
@@ -62,9 +72,9 @@ export class Dictation {
       const remainder = text.slice(stream.written.length);
       if (!remainder) return;
       const target = await session.target;
-      if (this.state.phase !== 'recording') return;
+      if (this.state.phase !== 'recording' || target === 'paste-on-stop') return;
       try {
-        const result = target ? await this.input.insert(remainder, true) : 'moved';
+        const result = target === 'captured' ? await this.input.insert(remainder, true) : 'moved';
         if (result === 'written') stream.written = text;
         else stream.failure = result;
       } catch { stream.failure = 'unavailable'; }
@@ -78,15 +88,37 @@ export class Dictation {
     clearTimeout(session.stopTimer);
     session.completing = true;
     this.set({ phase: 'finishing' });
-    const text = transcript.trim();
+    const original = transcript.trim();
+    let text = original;
+    let textResult: TextResult | undefined;
+    let retainOnly = false;
     let pending = '', message = error;
     try {
+      if (session.processor && original && !error) {
+        const { mode } = session.processor;
+        session.abort = new AbortController();
+        textResult = { mode, status: 'processing', original, text: '', usedOriginal: false, written: false, uncertain: false };
+        this.set({ textResult });
+        try {
+          text = await session.processor.run(original, session.abort.signal);
+          session.abort.signal.throwIfAborted();
+          textResult = { ...textResult, status: 'done', text };
+        } catch (failure) {
+          const aborted = session.abort.signal.aborted;
+          retainOnly = !session.useOriginal && (mode === 'translate' || aborted);
+          text = original;
+          textResult = { ...textResult, status: aborted ? 'cancelled' : 'failed', text: retainOnly ? '' : original, usedOriginal: !retainOnly };
+          message = session.useOriginal ? '已改用识别原文。' : aborted ? '已取消文字处理，原文已保留。'
+            : textServiceMessage(failure) + (retainOnly ? '原文已保留。' : '本次使用原文。');
+        }
+      }
       const stream = session.stream;
       if (stream) await stream.writes;
       const written = stream?.written ?? '';
       const aligned = text.startsWith(written);
       const remainder = aligned ? text.slice(written.length) : text;
-      if (stream?.failure === 'partial') {
+      if (retainOnly) pending = original;
+      else if (stream?.failure === 'partial' || stream?.failure === 'paste-unconfirmed') {
         pending = text;
         message = this.writeMessage('partial', true);
       } else if (error) pending = remainder;
@@ -95,20 +127,26 @@ export class Dictation {
         pending = text;
         message = '定稿有改动，请核对已写入的文字。';
       } else if (remainder) {
-        const result = stream?.failure ?? (await session.target ? await this.input.insert(remainder, true) : 'moved');
+        const result = stream?.failure ?? ((await session.target) === 'unavailable'
+          ? 'moved' : await this.input.insert(remainder, true));
         if (result !== 'written') {
           pending = result === 'partial' ? text : remainder;
-          message = this.writeMessage(result, true);
+          message = (message ? message + ' ' : '') + this.writeMessage(result, true);
+          if (textResult) textResult.uncertain = result === 'partial' || result === 'paste-unconfirmed';
         }
       }
     } catch {
       pending = text;
+      if (textResult) textResult.uncertain = true;
       message = '无法写入原光标，转写已保留。';
     } finally {
+      recordFeedbackEvent({ stage: 'dictation:complete', status: error ? 'failed' : pending ? 'retained' : text ? 'completed' : 'empty',
+        ...(error ? { errorCode: 'DICTATION_FAILED' } : {}), operationId: id });
       this.engine.end(id);
       this.input.clear();
       this.session = undefined;
-      this.set({ phase: 'idle', sessionId: null, recordingStartedAt: null, pending, message, reveal: this.state.reveal + Number(!!pending) });
+      if (textResult) textResult.written = !pending && !!text;
+      this.set({ phase: 'idle', sessionId: null, recordingStartedAt: null, hotwordsActive: false, pending, message, textResult, reveal: this.state.reveal + Number(!!pending || !!textResult) });
     }
   }
 
@@ -118,7 +156,7 @@ export class Dictation {
     this.writing = true;
     try {
       const result = await this.input.insert(text, false);
-      if (result === 'written') this.set({ pending: '', message: '' });
+      if (result === 'written') this.set({ pending: '', message: '', ...(this.state.textResult ? { textResult: { ...this.state.textResult, written: true, uncertain: false } } : {}) });
       else this.set({ message: this.writeMessage(result, false) });
     } catch { this.set({ message: '无法写入，请复制这段文字。' }); }
     finally { this.writing = false; }
@@ -132,6 +170,52 @@ export class Dictation {
     } catch { this.set({ message: '复制未完成，请重试。' }); }
   }
 
+  clearTranscript(): void {
+    if (this.session || this.writing) return;
+    this.set({ pending: '', message: '', textResult: undefined, clearRevision: this.state.clearRevision + 1 });
+  }
+
+  cancelProcessing(useOriginal = false): void {
+    if (this.session?.abort) { this.session.useOriginal = useOriginal; this.session.abort.abort(); }
+    this.retryAbort?.abort();
+  }
+
+  async useOriginal(): Promise<void> {
+    if (this.session?.abort) { this.cancelProcessing(true); return; }
+    const result = this.state.textResult;
+    if (!result || this.session || this.writing || result.written) return;
+    this.set({ pending: result.original, textResult: { ...result, text: result.original, usedOriginal: true, uncertain: false } });
+    await this.insertPending();
+  }
+
+  copyResult(original: boolean): void {
+    const result = this.state.textResult;
+    if (!result || this.writing) return;
+    try { this.writeClipboard(original ? result.original : result.text || result.original); this.showMessage('已复制文字。'); }
+    catch { this.showMessage('复制未完成，请重试。'); }
+  }
+
+  async retryProcessing(processor: DictationProcessor): Promise<void> {
+    const result = this.state.textResult;
+    if (!result || result.written || result.uncertain || this.session || this.writing) return;
+    const abort = new AbortController();
+    this.retryAbort = abort;
+    this.writing = true;
+    this.set({ phase: 'finishing', textResult: { ...result, status: 'processing' }, message: '' });
+    try {
+      const text = await processor.run(result.original, abort.signal);
+      abort.signal.throwIfAborted();
+      // The old capture ticket has ended. A retry keeps its result for explicit insertion.
+      this.set({ pending: text, textResult: { ...result, status: 'done', text, usedOriginal: false }, message: '处理完成，请将光标放到输入位置后写入。' });
+    } catch (failure) {
+      this.set({ pending: result.original, textResult: { ...result, status: abort.signal.aborted ? 'cancelled' : 'failed', text: '' },
+        message: abort.signal.aborted ? '已取消，原文已保留。' : textServiceMessage(failure) + '原文已保留。' });
+    } finally {
+      this.writing = false; this.retryAbort = undefined;
+      this.set({ phase: 'idle', reveal: this.state.reveal + 1 });
+    }
+  }
+
   showMessage(message: string): void { this.set({ message }); }
 
   private set(changes: Partial<DictationState>): void {
@@ -140,7 +224,9 @@ export class Dictation {
   }
 
   private writeMessage(result: WriteResult, original: boolean): string {
-    if (result === 'partial') return '可能已写入部分内容。请检查输入框，全文已保留。';
+    if (result === 'paste-unconfirmed') return '已发送粘贴。转写仍在剪贴板，请核对输入框。';
+    if (result === 'partial') return original ? '可能已写入部分内容。请检查输入框，全文已保留。'
+      : '可能已经写入。请先核对输入框，转写已保留。';
     return original ? '原光标已移动或无法确认，转写已保留。' : '请将光标放在可编辑的输入框后重试，或复制这段文字。';
   }
 }

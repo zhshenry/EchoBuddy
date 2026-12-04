@@ -16,14 +16,60 @@ function testSettings(t: TestContext) {
   return file;
 }
 
+test('prerelease reception defaults off, rejects invalid legacy values, and persists across reloads', t => {
+  const file = testSettings(t);
+  assert.equal(loadPreferences(file).allowPrerelease, false);
+  writeFileSync(file, JSON.stringify({ allowPrerelease: 'true' }));
+  assert.equal(loadPreferences(file).allowPrerelease, false);
+  const saved = loadPreferences(file);
+  savePreferences(file, { ...saved, allowPrerelease: true });
+  assert.equal(loadPreferences(file).allowPrerelease, true);
+  savePreferences(file, { ...saved, allowPrerelease: false });
+  assert.equal(loadPreferences(file).allowPrerelease, false);
+});
+
 test('legacy settings keep the shortcut, avatar, and overlay position', t => {
   const file = testSettings(t);
-  const legacy = { avatar: 'drop:coral', shortcut: 'F8', position: { x: 200, y: 100 } };
-  writeFileSync(file, JSON.stringify(legacy), 'utf8');
+  const legacy = { avatar: 'drop:coral', position: { x: 200, y: 100 } };
+  writeFileSync(file, JSON.stringify({ ...legacy, shortcut: 'F8' }), 'utf8');
   assert.deepEqual(loadPreferences(file), {
-    ...legacy, recordingMode: 'dictation', writeTiming: 'sentence', dockOnEdge: true, languages: [...RECOGNITION_LANGUAGES],
-    meetingSources: ['microphone'],
+    ...legacy, shortcuts: { dictation: 'F8', meeting: 'Ctrl+Alt+Shift+R' },
+    recordingMode: 'dictation', writeTiming: 'sentence', dockOnEdge: true, languages: [...RECOGNITION_LANGUAGES],
+    meetingSources: ['microphone'], hotwords: [], allowPrerelease: false, textMode: 'original', translationLanguage: 'en',
   });
+});
+
+test('text processing stays opt-in, persists its language, and migrates streaming to original', t => {
+  const file = testSettings(t);
+  const defaults = loadPreferences(file);
+  assert.equal(defaults.textMode, 'original');
+  savePreferences(file, { ...defaults, textMode: 'translate', translationLanguage: 'zh' });
+  assert.equal(loadPreferences(file).textMode, 'translate');
+  assert.equal(loadPreferences(file).translationLanguage, 'zh');
+  writeFileSync(file, JSON.stringify({ ...defaults, textMode: 'tidy', writeTiming: 'streaming', translationLanguage: 'invalid' }));
+  assert.equal(loadPreferences(file).textMode, 'original');
+  assert.equal(loadPreferences(file).translationLanguage, 'en');
+});
+
+test('the two mode shortcuts persist independently and fall back independently', t => {
+  const file = testSettings(t);
+  const shortcuts = { dictation: 'Ctrl+D', meeting: 'Alt+Shift+F8' };
+  savePreferences(file, { ...loadPreferences(file), shortcuts });
+  assert.deepEqual(loadPreferences(file).shortcuts, shortcuts);
+
+  writeFileSync(file, JSON.stringify({ shortcuts: { ...shortcuts, meeting: 'F13' } }), 'utf8');
+  assert.deepEqual(loadPreferences(file).shortcuts, { dictation: 'Ctrl+D', meeting: 'Ctrl+Alt+Shift+R' });
+});
+
+test('a legacy shortcut matching the meeting default stays assigned to dictation', t => {
+  const file = testSettings(t);
+  for (const settings of [
+    { shortcut: 'Alt+Shift+Ctrl+R' },
+    { shortcuts: { dictation: 'Alt+Shift+Ctrl+R', meeting: 'Ctrl+Alt+Shift+R' } },
+  ]) {
+    writeFileSync(file, JSON.stringify(settings), 'utf8');
+    assert.deepEqual(loadPreferences(file).shortcuts, { dictation: 'Ctrl+Alt+Shift+R', meeting: 'Ctrl+Alt+Shift+M' });
+  }
 });
 
 test('dock preference restores a valid saved position and clears a disabled or invalid dock', t => {
@@ -49,6 +95,14 @@ test('streaming write timing is saved and unrecognized values use sentence mode'
 
   writeFileSync(file, JSON.stringify({ ...preferences, writeTiming: 'unknown' }), 'utf8');
   assert.equal(loadPreferences(file).writeTiming, 'sentence');
+});
+
+test('hotword spellings and aliases persist alongside existing settings', t => {
+  const file = testSettings(t);
+  const hotwords = [{ text: 'OnoSan', aliases: ['欧诺桑', 'Ono San'] }, { text: '楼宇晨', aliases: [] }];
+  savePreferences(file, { ...loadPreferences(file), languages: ['zh', 'en'], hotwords });
+  assert.deepEqual(loadPreferences(file).hotwords, hotwords);
+  assert.deepEqual(loadPreferences(file).languages, ['zh', 'en']);
 });
 
 test('meeting mode and selected sources persist, and unknown or empty choices use safe defaults', t => {

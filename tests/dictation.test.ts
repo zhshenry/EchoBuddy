@@ -4,22 +4,47 @@ import test from 'node:test';
 import type { AppUpdater } from 'electron-updater';
 import { Dictation } from '../electron/dictation';
 import { AppUpdates } from '../electron/updater';
-import type { WriteResult } from '../electron/windows-input';
+import type { CaptureResult, WriteResult } from '../electron/windows-input';
 import { Capture, stableDraftPrefix } from '../src/audio/capture';
+import type { Hotword } from '../shared/hotwords';
 
-function setup(capture: (shortcut?: string) => Promise<boolean> = async () => true) {
+function setup(capture: (shortcut?: string) => Promise<CaptureResult> = async () => 'captured') {
   const writes: [string, boolean][] = [], clipboard: string[] = [], calls: string[] = [];
+  const vocabularies: (readonly Hotword[])[] = [];
   let answer: WriteResult | Promise<WriteResult> = 'written';
   const controller = new Dictation(
-    { begin: id => { calls.push(id); }, transcribe: async () => '测试', end: id => { calls.push(id); } },
+    {
+      begin: id => { calls.push(id); },
+      transcribe: async (_id, _audio, hotwords) => { vocabularies.push(hotwords); return '测试'; },
+      end: id => { calls.push(id); },
+    },
     { capture, clear() {}, async insert(text, original) { writes.push([text, original]); return answer; } },
     () => {}, text => clipboard.push(text),
   );
-  return { controller, writes, clipboard, calls, next: (result: WriteResult | Promise<WriteResult>) => { answer = result; } };
+  return { controller, writes, clipboard, calls, vocabularies, next: (result: WriteResult | Promise<WriteResult>) => { answer = result; } };
 }
 
+test('dictation keeps one hotword snapshot across draft and final recognition until the next session', async () => {
+  const { controller, vocabularies } = setup();
+  const words = [{ text: 'OnoSan', aliases: ['欧诺桑'] }];
+  const audio = new Uint8Array();
+  controller.toggle(undefined, 'streaming', words);
+  const first = controller.snapshot().sessionId!;
+  controller.recording(first);
+  await controller.transcribe(first, audio);
+  words[0].aliases.push('欧诺森');
+  controller.toggle(undefined, 'streaming', words);
+  await controller.transcribe(first, audio);
+  await controller.complete(first, '测试');
+  controller.toggle(undefined, 'sentence', words);
+  const second = controller.snapshot().sessionId!;
+  const text = await controller.transcribe(second, audio);
+  await controller.complete(second, text);
+  assert.deepEqual(vocabularies.map(vocabulary => vocabulary[0].aliases), [['欧诺桑'], ['欧诺桑'], ['欧诺桑', '欧诺森']]);
+});
+
 test('starting audio does not wait for either the original caret or the speech worker', async () => {
-  let targetReady!: (found: boolean) => void;
+  let targetReady!: (result: CaptureResult) => void;
   let capturedShortcut: string | undefined;
   const { controller, writes, calls } = setup(shortcut => new Promise(resolve => {
     capturedShortcut = shortcut;
@@ -38,11 +63,34 @@ test('starting audio does not wait for either the original caret or the speech w
   await controller.complete(id, '重复完成通知');
   assert.deepEqual(writes, []);
   assert.equal(controller.blocksInstall(), true);
-  targetReady(true);
+  targetReady('captured');
   await finishing;
   assert.deepEqual(writes, [['开头已经录到。', true]]);
   assert.deepEqual(calls, [id, id]);
   assert.equal(controller.blocksInstall(), false);
+});
+
+test('streaming with hotwords shows drafts and writes the corrected phrase after a pause', async t => {
+  const drafts: string[] = [], progress: string[] = [];
+  const capture = new Capture('session', {
+    level() {}, words: (_lines, draft) => drafts.push(draft), ended() {}, progress: lines => progress.push(lines.join('')),
+  }, false);
+  const audio = capture as unknown as {
+    accept(frame: Float32Array): void;
+    recognize(frames: Float32Array[], length: number): Promise<string>;
+  };
+  t.mock.method(audio, 'recognize', async (_frames: Float32Array[], length: number) => length < 70_000
+    ? '我们请卢志新来开会' : '我们请陆志鑫来开会。');
+  const speech = new Float32Array(1024).fill(0.1);
+  for (let i = 0; i < 62; i++) {
+    audio.accept(speech);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  assert.ok(drafts.includes('我们请卢志新来开会'));
+  assert.deepEqual(progress, []);
+  for (let i = 0; i < 10; i++) audio.accept(new Float32Array(1024));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(progress, ['我们请陆志鑫来开会。']);
 });
 
 test('short dictation stops after two minutes of recording and finishes normally', async t => {
@@ -149,6 +197,22 @@ test('streaming stops writing after the caret moves and retains the unwritten su
   assert.equal(controller.snapshot().pending, '第二段。第三段。');
 });
 
+test('an editor with a tracked focus and no readable caret receives one paste at stop', async () => {
+  for (const timing of ['sentence', 'streaming'] as const) {
+    const { controller, writes, next } = setup(async () => 'paste-on-stop');
+    controller.toggle(undefined, timing);
+    const id = controller.snapshot().sessionId!;
+    controller.recording(id);
+    await controller.writeProgress(id, '第一段。');
+    assert.deepEqual(writes, []);
+    next('paste-unconfirmed');
+    await controller.complete(id, '第一段。第二段。');
+    assert.deepEqual(writes, [['第一段。第二段。', true]]);
+    assert.equal(controller.snapshot().pending, '第一段。第二段。');
+    assert.match(controller.snapshot().message, /转写仍在剪贴板/);
+  }
+});
+
 test('an inconsistent streaming final is retained in full for review', async () => {
   const { controller, writes } = setup();
   controller.toggle(undefined, 'streaming');
@@ -160,18 +224,20 @@ test('an inconsistent streaming final is retained in full for review', async () 
   assert.equal(controller.snapshot().pending, '发给小黄确认。');
 });
 
-test('a partial streaming write keeps the full transcript and pauses further insertion', async () => {
-  const { controller, writes, next } = setup();
-  controller.toggle(undefined, 'streaming');
-  const id = controller.snapshot().sessionId!;
-  controller.recording(id);
-  await controller.writeProgress(id, '一段。');
-  next('partial');
-  await controller.writeProgress(id, '一段。二段。');
-  await controller.complete(id, '一段。二段。三段。');
-  assert.deepEqual(writes, [['一段。', true], ['二段。', true]]);
-  assert.equal(controller.snapshot().pending, '一段。二段。三段。');
-  assert.match(controller.snapshot().message, /可能已写入部分内容/);
+test('an uncertain streaming write keeps the full transcript and pauses further insertion', async () => {
+  for (const result of ['partial', 'paste-unconfirmed'] as const) {
+    const { controller, writes, next } = setup();
+    controller.toggle(undefined, 'streaming');
+    const id = controller.snapshot().sessionId!;
+    controller.recording(id);
+    await controller.writeProgress(id, '一段。');
+    next(result);
+    await controller.writeProgress(id, '一段。二段。');
+    await controller.complete(id, '一段。二段。三段。');
+    assert.deepEqual(writes, [['一段。', true], ['二段。', true]]);
+    assert.equal(controller.snapshot().pending, '一段。二段。三段。');
+    assert.match(controller.snapshot().message, /可能已写入部分内容/);
+  }
 });
 
 test('moved target leaves a recoverable transcript and blocks update installation', async () => {
@@ -187,6 +253,56 @@ test('moved target leaves a recoverable transcript and blocks update installatio
   assert.equal(controller.snapshot().pending, '保留这句话。');
   controller.copyPending();
   assert.deepEqual(clipboard, ['保留这句话。']);
+  assert.equal(controller.blocksInstall(), false);
+});
+
+test('the recovery button sends one write and retains unconfirmed text', async () => {
+  const { controller, writes, next } = setup(async () => 'unavailable');
+  controller.toggle();
+  await controller.complete(controller.snapshot().sessionId!, '保留转写。');
+  assert.deepEqual(writes, []);
+
+  let finish!: (result: WriteResult) => void;
+  next(new Promise(resolve => { finish = resolve; }));
+  const pending = controller.insertPending();
+  await controller.insertPending();
+  assert.deepEqual(writes, [['保留转写。', false]]);
+  const writing = controller.snapshot();
+  controller.clearTranscript();
+  assert.equal(controller.snapshot(), writing);
+  finish('partial');
+  await pending;
+  assert.equal(controller.snapshot().pending, '保留转写。');
+  assert.match(controller.snapshot().message, /核对输入框，转写已保留/);
+});
+
+test('an unconfirmed clipboard paste tells the user where the transcript is', async () => {
+  const { controller, writes, next } = setup(async () => 'unavailable');
+  controller.toggle();
+  await controller.complete(controller.snapshot().sessionId!, '本次转写。');
+  next('paste-unconfirmed');
+  await controller.insertPending();
+  assert.deepEqual(writes, [['本次转写。', false]]);
+  assert.equal(controller.snapshot().pending, '本次转写。');
+  assert.match(controller.snapshot().message, /转写仍在剪贴板/);
+});
+
+test('clearing a stopped transcript drops its pending text and signals the preview to reset', async () => {
+  const { controller, writes, clipboard } = setup(async () => 'unavailable');
+  controller.toggle();
+  const capturing = controller.snapshot();
+  controller.clearTranscript();
+  assert.equal(controller.snapshot(), capturing);
+  await controller.complete(capturing.sessionId!, '本次转写。');
+  const finished = controller.snapshot();
+  assert.equal(finished.pending, '本次转写。');
+
+  controller.clearTranscript();
+  assert.deepEqual(controller.snapshot(), { ...finished, pending: '', message: '', clearRevision: finished.clearRevision + 1 });
+  await controller.insertPending();
+  controller.copyPending();
+  assert.deepEqual(writes, []);
+  assert.deepEqual(clipboard, []);
   assert.equal(controller.blocksInstall(), false);
 });
 

@@ -1,5 +1,7 @@
+import type { Hotword, HotwordChange } from './hotwords';
 import type { RecognitionLanguage } from './speech-contracts';
-import type { SpeakerCapture, SpeakerCaptureResult } from './speaker-contracts';
+import type { SpeakerCapture, SpeakerCaptureResult, VoiceprintEnrollment, VoiceprintId, VoiceprintProfile } from './speaker-contracts';
+import type { TextMode, TextResult, TextServiceBridge, TextServiceState, TranslationLanguage } from './text-processing';
 
 export const SHORT_DICTATION_MAX_SECONDS = 120;
 
@@ -8,13 +10,18 @@ export interface DictationState {
   phase: DictationPhase;
   sessionId: string | null;
   recordingStartedAt: number | null;
+  hotwordsActive: boolean;
   pending: string;
   message: string;
   reveal: number;
+  clearRevision: number;
+  textResult?: TextResult;
 }
 
 export type RecordingMode = 'dictation' | 'meeting';
 export const AVAILABLE_RECORDING_MODES: readonly RecordingMode[] = ['dictation', 'meeting'];
+export const RECORDING_MODE_NAMES: Readonly<Record<RecordingMode, string>> = { dictation: '短听写', meeting: '会议录音' };
+export const DEFAULT_SHORTCUTS: Readonly<Record<RecordingMode, string>> = { dictation: 'Ctrl+Alt+M', meeting: 'Ctrl+Alt+Shift+R' };
 export type WriteTiming = 'streaming' | 'sentence';
 export const DOCK_SIDES = ['left', 'right', 'top'] as const;
 export type DockSide = typeof DOCK_SIDES[number];
@@ -26,7 +33,7 @@ export type OverlayDock = {
   layout: { compact: DockBounds; expanded: DockBounds };
   motion?: number;
 } | null;
-export type SettingsPage = 'voice' | 'appearance' | 'shortcuts' | 'updates' | 'meetings';
+export type SettingsPage = 'voice' | 'appearance' | 'shortcuts' | 'updates' | 'meetings' | 'feedback';
 
 export interface SettingsDestination {
   page: SettingsPage;
@@ -34,15 +41,17 @@ export interface SettingsDestination {
 }
 
 export function resolveSettingsPage(value: unknown): SettingsPage {
-  return value === 'appearance' || value === 'shortcuts' || value === 'updates' || value === 'meetings' ? value : 'voice';
+  return value === 'feedback' ? value : value === 'appearance' || value === 'shortcuts' || value === 'updates' || value === 'meetings' ? value : 'voice';
 }
 
 export interface Preferences {
   avatar: string;
-  shortcut: string;
-  shortcutActive: boolean;
+  shortcuts: Record<RecordingMode, string>;
+  shortcutActive: Record<RecordingMode, boolean>;
   recordingMode: RecordingMode;
   writeTiming: WriteTiming;
+  textMode: TextMode;
+  translationLanguage: TranslationLanguage;
   meetingSources: MeetingSource[];
   dockOnEdge: boolean;
   languages: RecognitionLanguage[];
@@ -50,6 +59,7 @@ export interface Preferences {
 
 export interface UpdateStatus {
   enabled: boolean;
+  allowPrerelease: boolean;
   current: string;
   phase: 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error';
   version: string;
@@ -63,12 +73,15 @@ export interface DesktopSnapshot {
   preferences: Preferences;
   update: UpdateStatus;
   dock: OverlayDock;
+  textService: TextServiceState;
 }
 
 export type OverlayPointer = { x: number; y: number } | null;
 export type LanguagePanelAnchor = { left: number; right: number; top: number; bottom: number };
 
 export interface DesktopBridge {
+  text: TextServiceBridge;
+  feedback: import('./feedback').FeedbackBridge;
   snapshot(): Promise<DesktopSnapshot>;
   toggle(): Promise<void>;
   recording(id: string): Promise<void>;
@@ -77,15 +90,21 @@ export interface DesktopBridge {
   complete(id: string, text: string, error?: string): Promise<void>;
   insertPending(): Promise<void>;
   copyPending(): Promise<void>;
+  clearTranscript(): Promise<void>;
   clearMessage(): Promise<void>;
   clearMeetingNotice(): Promise<void>;
   openMeeting(id?: string): Promise<void>;
   meetingLibrary(): Promise<MeetingLibrary>;
   meetingDetail(id: string): Promise<MeetingDetail | null>;
+  renameMeeting(id: string, title: string): Promise<void>;
+  renameMeetingSpeaker(id: string, speaker: NamedMeetingSpeaker, name: string | null): Promise<void>;
+  deleteMeeting(id: string): Promise<void>;
   retryMeeting(id: string): Promise<void>;
   openMeetingFolder(id: string): Promise<string>;
-  resize(height: number): void;
+  /** Returns the toolbar's resting inset and the available height below its anchor in window pixels. */
+  resize(height: number): Promise<{ room: number; inset: number } | undefined>;
   expandOverlay(): Promise<void>;
+  dragCompact(point: OverlayPointer): void;
   finishDockMotion(id: number): void;
   setOverlayPanelOpen(open: boolean): Promise<void>;
   toggleLanguagePanel(anchor: LanguagePanelAnchor, keyboard: boolean): Promise<void>;
@@ -94,20 +113,27 @@ export interface DesktopBridge {
   settingsDestination(): Promise<SettingsDestination>;
   minimizeSettings(): Promise<void>;
   closeSettings(): Promise<void>;
-  hasVoiceprint(): Promise<boolean>;
-  beginSpeakerCapture(mode: SpeakerCapture): Promise<string | null>;
+  hotwords(): Promise<Hotword[]>;
+  saveHotword(word: Hotword, previous?: string): Promise<HotwordChange>;
+  deleteHotword(text: string): Promise<HotwordChange>;
+  voiceprints(): Promise<VoiceprintProfile[]>;
+  renameVoiceprint(id: VoiceprintId, name: string): Promise<VoiceprintProfile[]>;
+  beginSpeakerCapture(mode: SpeakerCapture, target?: VoiceprintEnrollment): Promise<string | null>;
   finishSpeakerCapture(id: string, audio: Uint8Array): Promise<SpeakerCaptureResult>;
   cancelSpeakerCapture(keepSamples?: boolean): Promise<void>;
-  deleteVoiceprint(): Promise<void>;
+  deleteVoiceprint(id: VoiceprintId): Promise<VoiceprintProfile[]>;
   setRecordingMode(mode: RecordingMode): Promise<void>;
   toggleMeetingSource(source: MeetingSource): Promise<void>;
   setWriteTiming(timing: WriteTiming): Promise<void>;
+  setTextMode(mode: TextMode): Promise<void>;
+  setTranslationLanguage(language: TranslationLanguage): Promise<void>;
   setDockOnEdge(value: boolean): Promise<void>;
   toggleLanguage(language: RecognitionLanguage): Promise<void>;
   setAvatar(avatar: string): Promise<boolean>;
-  beginShortcut(): Promise<boolean>;
+  beginShortcut(mode: RecordingMode): Promise<boolean>;
   finishShortcut(shortcut?: string): Promise<string | null>;
   checkUpdate(): Promise<void>;
+  setPrereleaseUpdates(value: boolean): Promise<boolean>;
   installUpdate(): Promise<boolean>;
   releases(): Promise<void>;
   onDictation(handle: (state: DictationState) => void): () => void;
@@ -125,4 +151,4 @@ export interface DesktopBridge {
 declare global {
   interface Window { echoBuddy: DesktopBridge }
 }
-import type { MeetingCaptureState, MeetingDetail, MeetingLibrary, MeetingSource } from './meeting-contracts';
+import type { MeetingCaptureState, MeetingDetail, MeetingLibrary, MeetingSource, NamedMeetingSpeaker } from './meeting-contracts';

@@ -1,9 +1,11 @@
 import { utilityProcess, type UtilityProcess } from 'electron';
 import { join } from 'node:path';
+import type { Hotword } from '../../shared/hotwords';
 import { validateSpeechWave } from '../../shared/speech-audio';
 import type { SpeechLanguage } from '../../shared/speech-contracts';
 import type { SpeakerLine } from '../../shared/speaker-contracts';
 import type { MeetingChunk, SpeechOperation, WorkerResult } from './worker-contract';
+import { recordFeedbackEvent } from '../feedback-service';
 
 type WorkerMessage = { type: 'ready' } | { type: 'error'; id?: string; message: string } |
   { type: 'result'; id: string; result: WorkerResult };
@@ -28,8 +30,8 @@ export class SpeechEngine {
     void Promise.resolve().then(() => this.load()).catch(() => {});
   }
 
-  async transcribe(sessionId: string, audio: Uint8Array): Promise<string> {
-    const result = await this.request(sessionId, audio, { type: 'transcribe', language: 'auto' });
+  async transcribe(sessionId: string, audio: Uint8Array, hotwords: readonly Hotword[]): Promise<string> {
+    const result = await this.request(sessionId, audio, { type: 'transcribe', language: 'auto', hotwords });
     if (result.type !== 'transcribe') throw new Error('本地转写失败，请重试。');
     return result.result.text;
   }
@@ -65,7 +67,10 @@ export class SpeechEngine {
         this.child!.postMessage({ ...operation, id, audio });
       });
     });
-    this.queue = next.catch(() => {});
+    this.queue = next.catch(error => {
+      if (sessionId === this.activeId) recordFeedbackEvent({ stage: 'speech:' + operation.type, status: 'failed', operationId: sessionId,
+        errorCode: /超时|timeout|timed out/i.test(String(error)) ? 'SPEECH_TIMEOUT' : 'SPEECH_OPERATION_FAILED' });
+    });
     return next;
   }
 

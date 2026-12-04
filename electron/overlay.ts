@@ -14,6 +14,7 @@ export function createOverlay(
   let dock = dockOnEdge ? saved.dock : undefined;
   let compact = !!dock;
   let dragging = false;
+  let compactDrag: { update: () => void; timer: NodeJS.Timeout } | undefined;
   let collapseArmed = false;
   let outsideSince: number | undefined;
   let panelOpen = false;
@@ -22,25 +23,30 @@ export function createOverlay(
   let motion: number | undefined;
   let motionTimer: NodeJS.Timeout | undefined;
   let motionId = 0;
+  let needsRestoreRefresh = false;
+  let restoreRefreshTask: NodeJS.Immediate | undefined;
 
   const window = new BrowserWindow({
     x: anchor.x, y: anchor.y, width, height, minWidth: width, minHeight,
     show: false, frame: false, transparent: true, resizable: false, fullscreenable: false, maximizable: false,
-    alwaysOnTop: true, focusable: false, skipTaskbar: true, hasShadow: false, title: 'EchoBuddy', icon,
+    focusable: false, skipTaskbar: true, hasShadow: false, title: 'EchoBuddy', icon,
     webPreferences: {
       preload, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false,
       backgroundThrottling: false,
     },
   });
-  window.setAlwaysOnTop(true, 'floating');
+  // The work area keeps the overlay clear of the taskbar. Placing the window
+  // directly behind the taskbar can demote it when the taskbar isn't topmost.
+  window.setAlwaysOnTop(true, 'pop-up-menu');
 
   function snapshot(): OverlayDock {
     return dock && layout ? { side: dock.side, compact, layout: { compact: layout.compact, expanded: layout.expanded }, motion } : null;
   }
   function publishDock() { window.webContents.send('overlay:dock', snapshot()); }
 
-  function dockDisplay() {
-    return screen.getAllDisplays().find(item => item.id === dock?.displayId) ?? screen.getPrimaryDisplay();
+  function overlayDisplay() {
+    return dock ? screen.getAllDisplays().find(item => item.id === dock?.displayId) ?? screen.getPrimaryDisplay()
+      : screen.getDisplayNearestPoint({ x: anchor.x + width / 2, y: anchor.y + minHeight / 2 });
   }
 
   function windowRegion() {
@@ -48,6 +54,7 @@ export function createOverlay(
   }
 
   function applyShape() {
+    if (window.isMinimized()) return;
     const region = windowRegion(), frame = layout?.frame;
     // Keep the transparent viewport in place between poses. Resizing it here can
     // expose a frame with the old layout before Chromium repaints.
@@ -57,8 +64,7 @@ export function createOverlay(
   function place() {
     clearTimeout(motionTimer);
     motion = undefined;
-    const activeDisplay = dock ? dockDisplay()
-      : screen.getDisplayNearestPoint({ x: anchor.x + width / 2, y: anchor.y + minHeight / 2 });
+    const activeDisplay = overlayDisplay();
     const { workArea } = activeDisplay;
     if (dock && activeDisplay.id !== dock.displayId) {
       dock = { ...dock, displayId: activeDisplay.id };
@@ -82,6 +88,7 @@ export function createOverlay(
   }
 
   function setCompact(next: boolean) {
+    if (!next) stopCompactDrag();
     if (!dock || next === compact) return;
     compact = next;
     collapseArmed = false;
@@ -143,33 +150,94 @@ export function createOverlay(
     trackingPointer = enabled;
     syncPointerTracking();
   }
-  window.on('show', syncPointerTracking);
-  window.on('hide', () => {
+  function pausePointerTracking() {
+    stopCompactDrag();
     if (motion) finishDockMotion(motion);
+    collapseArmed = false;
+    outsideSince = undefined;
     clearTimeout(pointerTimer);
+  }
+  function refreshAfterRestore() {
+    if (!needsRestoreRefresh || restoreRefreshTask) return;
+    restoreRefreshTask = setImmediate(() => {
+      restoreRefreshTask = undefined;
+      if (window.isDestroyed() || window.isMinimized() || !window.isVisible()) return;
+      needsRestoreRefresh = false;
+      // showInactive can leave Chromium's mouse input child hidden on Windows.
+      const bounds = window.getBounds();
+      window.setBounds({ ...bounds, width: bounds.width + 1 });
+      window.setBounds(bounds);
+    });
+  }
+  window.on('hide', pausePointerTracking);
+  window.on('minimize', () => {
+    needsRestoreRefresh = process.platform === 'win32';
+    pausePointerTracking();
+  });
+  window.on('show', () => {
+    syncPointerTracking();
+    refreshAfterRestore();
+  });
+  window.on('restore', () => {
+    applyShape();
+    syncPointerTracking();
+    refreshAfterRestore();
   });
   window.webContents.on('did-start-loading', () => {
+    stopCompactDrag();
     if (motion) finishDockMotion(motion);
     panelOpen = false;
     trackPointer(false);
   });
+
+  function settleDrag() {
+    const frame = window.getBounds(), expanded = layout?.expanded;
+    const region = compact ? layout?.compact : expanded;
+    const bounds = region ? { ...region, x: frame.x + region.x, y: frame.y + region.y } : frame;
+    anchor = { x: frame.x + (expanded?.x ?? 0), y: frame.y + (expanded?.y ?? 0) };
+    dock = dockOnEdge ? dockAfterDrag(bounds, screen.getDisplayMatching(bounds), dock, compact) : undefined;
+    compact = compact && !!dock;
+    collapseArmed = !!dock && !compact;
+    outsideSince = undefined;
+    place();
+    remember(anchor, dock);
+    publishDock();
+    syncPointerTracking();
+  }
+
+  function stopCompactDrag(sampleDrop = false) {
+    if (!compactDrag) return;
+    clearInterval(compactDrag.timer);
+    if (sampleDrop) compactDrag.update();
+    compactDrag = undefined;
+    settleDrag();
+  }
+
+  function dragCompact(point: OverlayPointer) {
+    if (!point) { stopCompactDrag(true); return; }
+    if (!compact || motion || compactDrag || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+    const content = window.getContentBounds(), zoom = window.webContents.getZoomFactor();
+    const [x, y] = window.getPosition();
+    const grab = { x: content.x - x + point.x * zoom, y: content.y - y + point.y * zoom };
+    let lastX = x, lastY = y;
+    const update = () => {
+      const cursor = screen.getCursorScreenPoint();
+      const nextX = Math.round(cursor.x - grab.x), nextY = Math.round(cursor.y - grab.y);
+      if (lastX === nextX && lastY === nextY) return;
+      window.setPosition(nextX, nextY);
+      lastX = nextX;
+      lastY = nextY;
+    };
+    compactDrag = { update, timer: setInterval(update, 16) };
+    update();
+  }
 
   place();
   window.on('will-move', () => { dragging = true; outsideSince = undefined; });
   window.on('moved', () => {
     if (!dragging) return;
     dragging = false;
-    const frame = window.getBounds(), expanded = layout?.expanded;
-    const bounds = expanded ? { ...expanded, x: frame.x + expanded.x, y: frame.y + expanded.y } : frame;
-    anchor = { x: bounds.x, y: bounds.y };
-    dock = dockOnEdge ? dockAfterDrag(bounds, screen.getDisplayMatching(bounds), dock) : undefined;
-    compact = false;
-    collapseArmed = !!dock;
-    outsideSince = undefined;
-    place();
-    remember(anchor, dock);
-    publishDock();
-    syncPointerTracking();
+    settleDrag();
   });
   function displayChanged() {
     place();
@@ -179,13 +247,15 @@ export function createOverlay(
   screen.on('display-removed', displayChanged);
   screen.on('display-metrics-changed', displayChanged);
   window.on('closed', () => {
+    clearImmediate(restoreRefreshTask);
     clearTimeout(pointerTimer);
     clearTimeout(motionTimer);
+    clearInterval(compactDrag?.timer);
     screen.off('display-removed', displayChanged);
     screen.off('display-metrics-changed', displayChanged);
   });
   return {
-    window, trackPointer, snapshot, finishDockMotion,
+    window, trackPointer, snapshot, finishDockMotion, dragCompact,
     expand() {
       collapseArmed = false;
       outsideSince = undefined;
@@ -202,7 +272,9 @@ export function createOverlay(
     setDockOnEdge(enabled: boolean) {
       dockOnEdge = enabled;
       if (enabled || !dock) return;
-      const bounds = dockBounds(dockDisplay().workArea, dock, height, false);
+      stopCompactDrag();
+      if (!dock) return;
+      const bounds = dockBounds(overlayDisplay().workArea, dock, height, false);
       anchor = { x: bounds.x, y: bounds.y };
       dock = undefined;
       compact = false;
@@ -222,6 +294,11 @@ export function createOverlay(
           if (dock) publishDock();
         }
       }
+      const { workArea } = overlayDisplay();
+      const bar = dock ? dockWindowLayout(workArea, dock, minHeight) : undefined;
+      const inset = bar?.expanded.y ?? 0;
+      const y = bar ? bar.frame.y + inset : fitOverlay({ ...anchor, width, height: minHeight }, workArea).y;
+      return { room: workArea.y + workArea.height - y, inset };
     },
   };
 }

@@ -4,10 +4,12 @@
 #include <oleacc.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -17,6 +19,9 @@
 
 using Microsoft::WRL::ComPtr;
 
+enum class PasteMode { none, editable, chat, guarded, unverified };
+enum class CaptureMode { automatic, manual, guarded };
+
 struct Target {
     HWND foreground = nullptr;
     HWND focus = nullptr;
@@ -24,19 +29,37 @@ struct Target {
     RECT caretRect{};
     DWORD process = 0;
     bool nativeEdit = false;
-    bool paste = false;
+    PasteMode paste = PasteMode::none;
     bool excelCell = false;
     DWORD selectionStart = 0;
     DWORD selectionEnd = 0;
     ComPtr<IUIAutomationElement> element;
+    ComPtr<IUIAutomationElement> focusedChild;
     ComPtr<IUIAutomationTextRange> selection;
 
     bool hasCaret() const { return nativeEdit || selection || caret; }
+    bool usesClipboard() const { return paste != PasteMode::none; }
 };
+
+static CaptureMode writeCaptureMode(const Target* saved) {
+    if (!saved) return CaptureMode::manual;
+    return saved->paste == PasteMode::guarded ? CaptureMode::guarded : CaptureMode::automatic;
+}
 
 static GUITHREADINFO guiThread(DWORD thread) {
     GUITHREADINFO info{sizeof(info)};
     return GetGUIThreadInfo(thread, &info) ? info : GUITHREADINFO{};
+}
+
+static Target foregroundTarget(DWORD appPid, GUITHREADINFO& info) {
+    Target target;
+    target.foreground = GetForegroundWindow();
+    const DWORD thread = GetWindowThreadProcessId(target.foreground, &target.process);
+    if (!thread || !target.process || target.process == appPid) return {};
+    info = guiThread(thread);
+    target.focus = info.hwndFocus;
+    if (target.focus && !IsWindowEnabled(target.focus)) return {};
+    return target;
 }
 
 static bool isNativeEdit(HWND focus) {
@@ -77,7 +100,7 @@ static InputApplication classifyApplication(DWORD pid) {
     return InputApplication::standard;
 }
 
-static ComPtr<IUIAutomationTextRange> selectionOf(IUIAutomationElement* element) {
+static ComPtr<IUIAutomationTextRange> selectionOf(IUIAutomationElement* element, bool requireActive = false) {
     ComPtr<IUIAutomationTextPattern> text;
     ComPtr<IUIAutomationTextRangeArray> selections;
     ComPtr<IUIAutomationTextRange> range;
@@ -85,42 +108,96 @@ static ComPtr<IUIAutomationTextRange> selectionOf(IUIAutomationElement* element)
     if (SUCCEEDED(element->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&text))) && text &&
         SUCCEEDED(text->GetSelection(&selections)) && selections &&
         SUCCEEDED(selections->get_Length(&count))) {
-        if (count == 1 && SUCCEEDED(selections->GetElement(0, &range))) return range;
         if (count > 1) return nullptr;
+        if (count == 1 && SUCCEEDED(selections->GetElement(0, &range))) {
+            BOOL focused = FALSE;
+            if (!requireActive || (SUCCEEDED(element->get_CurrentHasKeyboardFocus(&focused)) && focused)) return range;
+        }
     }
     ComPtr<IUIAutomationTextPattern2> extended;
+    ComPtr<IUIAutomationTextRange> caret;
     BOOL active = FALSE;
     if (SUCCEEDED(element->GetCurrentPatternAs(UIA_TextPattern2Id, IID_PPV_ARGS(&extended))) && extended &&
-        SUCCEEDED(extended->GetCaretRange(&active, &range)) && active) return range;
+        SUCCEEDED(extended->GetCaretRange(&active, &caret)) && active && caret) return range ? range : caret;
     return nullptr;
 }
 
 enum class Editability { unknown, readOnly, writable };
 
-static Editability editability(IUIAutomationElement* element, IUIAutomationTextRange* range, bool paste) {
-    if (range) {
-        VARIANT readOnly;
-        VariantInit(&readOnly);
-        bool known = SUCCEEDED(range->GetAttributeValue(UIA_IsReadOnlyAttributeId, &readOnly)) && readOnly.vt == VT_BOOL;
-        bool editable = known && readOnly.boolVal == VARIANT_FALSE;
-        VariantClear(&readOnly);
-        if (known) return editable ? Editability::writable : Editability::readOnly;
-    }
+static Editability textRangeEditability(IUIAutomationTextRange* range) {
+    if (!range) return Editability::unknown;
+    VARIANT readOnly;
+    VariantInit(&readOnly);
+    const bool known = SUCCEEDED(range->GetAttributeValue(UIA_IsReadOnlyAttributeId, &readOnly)) && readOnly.vt == VT_BOOL;
+    const bool writable = known && readOnly.boolVal == VARIANT_FALSE;
+    VariantClear(&readOnly);
+    if (!known) return Editability::unknown;
+    return writable ? Editability::writable : Editability::readOnly;
+}
+
+static Editability editability(IUIAutomationElement* element, IUIAutomationTextRange* range, bool chat, bool manual = false) {
+    const auto rangeEditability = textRangeEditability(range);
+    if (rangeEditability != Editability::unknown) return rangeEditability;
     ComPtr<IUIAutomationValuePattern> value;
     BOOL readOnly = TRUE;
     CONTROLTYPEID kind = 0;
-    if (SUCCEEDED(element->get_CurrentControlType(&kind)) && kind == UIA_EditControlTypeId &&
+    // Rich text editors can expose the active input as a Document control.
+    if (SUCCEEDED(element->get_CurrentControlType(&kind)) &&
+        (kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId) &&
         SUCCEEDED(element->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&value))) && value &&
-        SUCCEEDED(value->get_CurrentIsReadOnly(&readOnly))) return readOnly ? Editability::readOnly : Editability::writable;
-    if (paste) {
+        SUCCEEDED(value->get_CurrentIsReadOnly(&readOnly))) {
+        if (readOnly) return Editability::readOnly;
+        BOOL focused = FALSE;
+        if (kind == UIA_EditControlTypeId || (range && SUCCEEDED(element->get_CurrentHasKeyboardFocus(&focused)) && focused))
+            return Editability::writable;
+    }
+    if (chat || manual) {
         ComPtr<IUIAutomationLegacyIAccessiblePattern> legacy;
         DWORD state = 0, role = 0;
         if (SUCCEEDED(element->GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId, IID_PPV_ARGS(&legacy))) && legacy &&
             SUCCEEDED(legacy->get_CurrentState(&state))) {
             if (state & (STATE_SYSTEM_READONLY | STATE_SYSTEM_PROTECTED)) return Editability::readOnly;
-            if ((state & STATE_SYSTEM_FOCUSED) && (state & STATE_SYSTEM_FOCUSABLE) &&
+            if (chat && (state & STATE_SYSTEM_FOCUSED) && (state & STATE_SYSTEM_FOCUSABLE) &&
                 SUCCEEDED(legacy->get_CurrentRole(&role)) && role == ROLE_SYSTEM_TEXT) return Editability::writable;
         }
+    }
+    return Editability::unknown;
+}
+
+static bool enabledTextTarget(IUIAutomationElement* element) {
+    BOOL enabled = FALSE, password = TRUE;
+    return SUCCEEDED(element->get_CurrentIsEnabled(&enabled)) && enabled &&
+        SUCCEEDED(element->get_CurrentIsPassword(&password)) && !password;
+}
+
+static bool belongsToWindow(IUIAutomationElement* element, const Target& target) {
+    UIA_HWND window = nullptr;
+    if (FAILED(element->get_CurrentNativeWindowHandle(&window))) return false;
+    if (window) return GetAncestor(static_cast<HWND>(window), GA_ROOT) == target.foreground;
+    int process = 0;
+    return SUCCEEDED(element->get_CurrentProcessId(&process)) && static_cast<DWORD>(process) == target.process;
+}
+
+static Editability findParentEditor(IUIAutomation* automation, Target& target) {
+    ComPtr<IUIAutomationTreeWalker> tree;
+    if (!belongsToWindow(target.element.Get(), target) || FAILED(automation->get_RawViewWalker(&tree)) || !tree)
+        return Editability::unknown;
+    auto child = target.element;
+    const ULONGLONG deadline = GetTickCount64() + 150;
+    for (int depth = 0; depth < 4 && GetTickCount64() < deadline; ++depth) {
+        ComPtr<IUIAutomationElement> parent;
+        if (FAILED(tree->GetParentElement(child.Get(), &parent)) || !parent || !belongsToWindow(parent.Get(), target)) break;
+        if (!enabledTextTarget(parent.Get())) return Editability::readOnly;
+        auto selection = selectionOf(parent.Get(), true);
+        const auto editable = editability(parent.Get(), selection.Get(), false);
+        if (editable == Editability::readOnly) return editable;
+        if (selection && editable == Editability::writable) {
+            target.focusedChild = std::move(target.element);
+            target.element = std::move(parent);
+            target.selection = std::move(selection);
+            return editable;
+        }
+        child = std::move(parent);
     }
     return Editability::unknown;
 }
@@ -133,6 +210,41 @@ static bool captureWindowCaret(Target& target, const GUITHREADINFO& info) {
     return true;
 }
 
+static bool captureGuardedEditor(IUIAutomation* automation, Target& target, const GUITHREADINFO& info) {
+    auto* element = target.element.Get();
+    if (!element) return captureWindowCaret(target, info);
+
+    BOOL focused = FALSE;
+    CONTROLTYPEID kind = 0;
+    if (!belongsToWindow(element, target) || FAILED(element->get_CurrentHasKeyboardFocus(&focused)) || !focused ||
+        FAILED(element->get_CurrentControlType(&kind))) return false;
+    const bool custom = kind == UIA_CustomControlTypeId || kind == UIA_PaneControlTypeId || kind == UIA_GroupControlTypeId;
+    if (!custom && kind != UIA_EditControlTypeId && kind != UIA_DocumentControlTypeId) return false;
+    if (editability(element, nullptr, false, true) == Editability::readOnly) return false;
+
+    ComPtr<IUIAutomationValuePattern> value;
+    BOOL readOnly = TRUE;
+    const bool hasValue = SUCCEEDED(element->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&value))) && value &&
+        SUCCEEDED(value->get_CurrentIsReadOnly(&readOnly));
+    if (hasValue && readOnly) return false;
+    if (captureWindowCaret(target, info) || kind == UIA_EditControlTypeId || hasValue) return true;
+
+    // Some editors expose document editability without exposing a caret or selection.
+    if (kind == UIA_DocumentControlTypeId) {
+        ComPtr<IUIAutomationTextPattern> text;
+        ComPtr<IUIAutomationTextRange> document;
+        return SUCCEEDED(element->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&text))) && text &&
+            SUCCEEDED(text->get_DocumentRange(&document)) && textRangeEditability(document.Get()) == Editability::writable;
+    }
+
+    // A custom keyboard target must be distinguishable from the hosting window.
+    BOOL focusable = FALSE, same = TRUE;
+    ComPtr<IUIAutomationElement> host;
+    return custom && SUCCEEDED(element->get_CurrentIsKeyboardFocusable(&focusable)) && focusable &&
+        SUCCEEDED(automation->ElementFromHandle(target.focus, &host)) && host &&
+        SUCCEEDED(automation->CompareElements(element, host.Get(), &same)) && !same;
+}
+
 static bool isSelectedExcelCell(IUIAutomationElement* element) {
     CONTROLTYPEID kind = 0;
     BOOL selected = FALSE;
@@ -142,42 +254,55 @@ static bool isSelectedExcelCell(IUIAutomationElement* element) {
         SUCCEEDED(item->get_CurrentIsSelected(&selected)) && selected;
 }
 
-static Target capture(IUIAutomation* automation, DWORD appPid, ChatTargetWatch* watch = nullptr,
-    DictationShortcut shortcut = {}, bool streaming = false) {
-    Target target;
-    target.foreground = GetForegroundWindow();
-    const DWORD thread = GetWindowThreadProcessId(target.foreground, &target.process);
-    if (!thread || !target.process || target.process == appPid) return {};
-    const auto info = guiThread(thread);
-    target.focus = info.hwndFocus;
-    if (target.focus && !IsWindowEnabled(target.focus)) return {};
+static Target capture(IUIAutomation* automation, DWORD appPid, CaptureMode mode = CaptureMode::automatic,
+    ChatTargetWatch* watch = nullptr, DictationShortcut shortcut = {}) {
+    GUITHREADINFO info{};
+    Target target = foregroundTarget(appPid, info);
+    if (!target.foreground) return {};
     const auto application = classifyApplication(target.process);
-    target.paste = application == InputApplication::chat;
+    const bool chat = application == InputApplication::chat;
     const bool excel = application == InputApplication::excel && windowClassIs(target.foreground, L"XLMAIN");
-    if (target.paste && !target.focus) return {};
-    if (watch && streaming) watch->start(target.foreground, appPid, shortcut);
+    if (chat && !target.focus) return {};
+    if (chat) target.paste = PasteMode::chat;
+    if (watch) watch->start(target.foreground, appPid, shortcut);
     if (target.focus && isNativeEdit(target.focus)) {
         if (GetWindowLongPtrW(target.focus, GWL_STYLE) & (ES_READONLY | ES_PASSWORD)) return {};
         if (captureNativeEdit(target)) return target;
     }
     if (excel && windowClassIs(target.focus, L"EXCEL6") && captureWindowCaret(target, info)) return target;
-    if (watch && target.paste && !streaming) watch->start(target.foreground, appPid, shortcut);
-
-    BOOL enabled = FALSE, password = TRUE;
-    if (!automation || FAILED(automation->GetFocusedElement(&target.element)) || !target.element)
-        return target.paste ? target : Target{};
-    if (FAILED(target.element->get_CurrentIsEnabled(&enabled)) || !enabled ||
-        FAILED(target.element->get_CurrentIsPassword(&password)) || password) return {};
+    DWORD focusProcess = 0;
+    const bool ownsFocus = mode != CaptureMode::automatic && target.focus &&
+        GetWindowThreadProcessId(target.focus, &focusProcess) && focusProcess == target.process &&
+        GetAncestor(target.focus, GA_ROOT) == target.foreground;
+    const bool allowUnverified = mode == CaptureMode::manual && ownsFocus;
+    const bool allowGuarded = mode == CaptureMode::guarded && ownsFocus && !target.usesClipboard();
+    if (!automation || FAILED(automation->GetFocusedElement(&target.element)) || !target.element) {
+        target.element.Reset();
+        if (allowUnverified) target.paste = PasteMode::unverified;
+        else if (allowGuarded && captureGuardedEditor(automation, target, info)) target.paste = PasteMode::guarded;
+        return target.usesClipboard() ? target : Target{};
+    }
+    if (!enabledTextTarget(target.element.Get())) return {};
     if (excel && windowClassIs(target.focus, L"EXCEL7") && isSelectedExcelCell(target.element.Get()) &&
         captureWindowCaret(target, info)) {
         target.excelCell = true;
         return target;
     }
     target.selection = selectionOf(target.element.Get());
-    const auto editable = editability(target.element.Get(), target.selection.Get(), target.paste);
-    if (editable == Editability::readOnly || (editable == Editability::unknown && !target.paste)) return {};
-    if (editable == Editability::unknown) target.selection.Reset();
-    if (target.paste && editable == Editability::writable && !target.selection) captureWindowCaret(target, info);
+    auto editable = editability(target.element.Get(), target.selection.Get(), chat, allowUnverified);
+    if (editable == Editability::unknown && application == InputApplication::standard)
+        editable = findParentEditor(automation, target);
+    if (editable == Editability::readOnly) return {};
+    if (editable == Editability::unknown) {
+        target.selection.Reset();
+        if (allowUnverified) target.paste = PasteMode::unverified;
+        else if (allowGuarded && captureGuardedEditor(automation, target, info))
+            target.paste = PasteMode::guarded;
+        if (!target.usesClipboard()) return {};
+    }
+    if (application == InputApplication::standard && target.focus && editable == Editability::writable)
+        target.paste = PasteMode::editable;
+    if (target.usesClipboard() && editable == Editability::writable && !target.selection) captureWindowCaret(target, info);
     return target;
 }
 
@@ -186,20 +311,31 @@ static bool sameFocus(const Target& first, const Target& second) {
         first.process == second.process && first.focus == second.focus;
 }
 
+static bool sameElement(IUIAutomation* automation, IUIAutomationElement* first, IUIAutomationElement* second) {
+    if (!first || !second) return first == second;
+    BOOL same = FALSE;
+    return automation && SUCCEEDED(automation->CompareElements(first, second, &same)) && same;
+}
+
 static bool sameEditor(IUIAutomation* automation, const Target& saved, const Target& current) {
-    if (!sameFocus(saved, current) || bool(saved.element) != bool(current.element)) return false;
-    BOOL sameElement = FALSE;
-    return !saved.element || (automation &&
-        SUCCEEDED(automation->CompareElements(saved.element.Get(), current.element.Get(), &sameElement)) && sameElement);
+    return sameFocus(saved, current) && sameElement(automation, saved.element.Get(), current.element.Get()) &&
+        sameElement(automation, saved.focusedChild.Get(), current.focusedChild.Get());
 }
 
 static bool sameTarget(IUIAutomation* automation, const Target& saved, const Target& current, const ChatTargetWatch& watch) {
     if (saved.nativeEdit)
         return sameFocus(saved, current) && current.nativeEdit &&
             saved.selectionStart == current.selectionStart && saved.selectionEnd == current.selectionEnd;
+    if (saved.paste == PasteMode::guarded) {
+        if (!watch.editorUnchanged() || !current.usesClipboard() ||
+            !(saved.element ? sameEditor(automation, saved, current) : sameFocus(saved, current))) return false;
+        if (!saved.caret) return true;
+        const auto info = guiThread(GetWindowThreadProcessId(current.foreground, nullptr));
+        return saved.caret == info.hwndCaret && EqualRect(&saved.caretRect, &info.rcCaret);
+    }
     if (!sameEditor(automation, saved, current)) return false;
     if (saved.caret) return saved.caret == current.caret && EqualRect(&saved.caretRect, &current.caretRect);
-    if (!saved.selection) return saved.paste && current.paste && watch.unchanged();
+    if (!saved.selection) return saved.usesClipboard() && current.usesClipboard() && watch.unchanged();
     if (!current.selection) return false;
     int starts = 0, ends = 0;
     return SUCCEEDED(saved.selection->CompareEndpoints(TextPatternRangeEndpoint_Start, current.selection.Get(), TextPatternRangeEndpoint_Start, &starts)) &&
@@ -292,30 +428,20 @@ static void freeClipboardData(UINT format, HANDLE data) {
 
 class ClipboardPaste {
 public:
-    ClipboardPaste(const Target& target, const std::wstring& text, const ChatTargetWatch* watch)
-        : target_(target), watch_(watch) {
+    explicit ClipboardPaste(const std::wstring& text) {
         text_ = clipboardMemory(text.c_str(), (text.size() + 1) * sizeof(wchar_t));
         const DWORD marker = 1;
         exclude_ = clipboardMemory(&marker, sizeof(marker));
-        const HINSTANCE instance = GetModuleHandleW(nullptr);
-        static const ATOM windowClass = [] {
-            WNDCLASSW definition{};
-            definition.lpfnWndProc = renderFormat;
-            definition.hInstance = GetModuleHandleW(nullptr);
-            definition.lpszClassName = L"EchoBuddyClipboardPaste";
-            return RegisterClassW(&definition);
-        }();
-        if (windowClass) owner_ = CreateWindowExW(0, MAKEINTATOM(windowClass), L"", 0, 0, 0, 0, 0,
-            HWND_MESSAGE, nullptr, instance, nullptr);
-        if (owner_) SetWindowLongPtrW(owner_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+        owner_ = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0,
+            HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
     }
     ClipboardPaste(const ClipboardPaste&) = delete;
     ClipboardPaste& operator=(const ClipboardPaste&) = delete;
 
     ~ClipboardPaste() {
-        if (changed_ && open()) {
+        if (restore_ && open()) {
             // A copy made while the paste was in flight belongs to the user.
-            if (GetClipboardOwner() == owner_ && EmptyClipboard()) {
+            if (ownsClipboard() && EmptyClipboard()) {
                 for (auto& [format, data] : previous_)
                     if (SetClipboardData(format, data)) data = nullptr;
             }
@@ -340,29 +466,19 @@ public:
         if (!excludeFormat || !open()) return false;
         bool ready = false;
         if (sequence_ == GetClipboardSequenceNumber() && EmptyClipboard()) {
-            changed_ = true;
+            restore_ = true;
             if (SetClipboardData(excludeFormat, exclude_)) {
                 exclude_ = nullptr;
-                // Wait for the destination to read the text before restoring the clipboard.
-                SetClipboardData(CF_UNICODETEXT, nullptr);
-                ready = IsClipboardFormatAvailable(CF_UNICODETEXT) != FALSE;
+                ready = SetClipboardData(CF_UNICODETEXT, text_) != nullptr;
+                if (ready) text_ = nullptr;
             }
         }
         CloseClipboard();
         return ready;
     }
 
-    bool waitForRead() const {
-        const ULONGLONG deadline = GetTickCount64() + 600;
-        while (text_ && GetClipboardOwner() == owner_) {
-            const ULONGLONG now = GetTickCount64();
-            if (now >= deadline ||
-                MsgWaitForMultipleObjects(0, nullptr, FALSE, static_cast<DWORD>(deadline - now), QS_SENDMESSAGE) != WAIT_OBJECT_0) break;
-            MSG message{};
-            PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
-        }
-        return !text_;
-    }
+    bool ownsClipboard() const { return GetClipboardOwner() == owner_; }
+    void keepTranscript() { restore_ = false; }
 
 private:
     bool open() const {
@@ -390,57 +506,13 @@ private:
         }
     }
 
-    static LRESULT CALLBACK renderFormat(HWND window, UINT message, WPARAM format, LPARAM param) {
-        if (message == WM_RENDERFORMAT && format == CF_UNICODETEXT) {
-            const auto paste = reinterpret_cast<ClipboardPaste*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-            DWORD reader = 0;
-            GetWindowThreadProcessId(GetOpenClipboardWindow(), &reader);
-            if (paste && paste->text_ && (!paste->watch_ || paste->watch_->unchanged()) &&
-                GetForegroundWindow() == paste->target_.foreground &&
-                (!reader || reader == paste->target_.process) && SetClipboardData(CF_UNICODETEXT, paste->text_)) {
-                paste->text_ = nullptr;
-            }
-            return 0;
-        }
-        return DefWindowProcW(window, message, format, param);
-    }
-
-    const Target& target_;
-    const ChatTargetWatch* watch_;
     HWND owner_ = nullptr;
     HGLOBAL text_ = nullptr;
     HGLOBAL exclude_ = nullptr;
     DWORD sequence_ = 0;
-    bool changed_ = false;
+    bool restore_ = false;
     std::vector<std::pair<UINT, HANDLE>> previous_;
 };
-
-static const char* pasteText(IUIAutomation* automation, DWORD appPid, const Target* saved, const Target& current,
-    const std::wstring& text, ULONGLONG deadline, const ChatTargetWatch& watch, bool streaming) {
-    ClipboardPaste clipboard(current, text, streaming ? &watch : nullptr);
-    if (!clipboard.snapshot()) return "unavailable";
-    const Target confirmed = capture(automation, appPid);
-    if (!sameFocus(current, confirmed) || !confirmed.paste ||
-        (saved && !sameTarget(automation, *saved, confirmed, watch)) || !stillFocused(confirmed)) return "moved";
-    // Leave time for the paste and clipboard restoration before the helper can time out.
-    if (GetTickCount64() > deadline || !clipboard.publish()) return "unavailable";
-    if (!stillFocused(confirmed) || (saved && (streaming || !saved->hasCaret()) && !watch.unchanged())) return "moved";
-    INPUT keys[4]{};
-    for (auto& key : keys) {
-        key.type = INPUT_KEYBOARD;
-        key.ki.dwExtraInfo = dictationInputTag;
-    }
-    keys[0].ki.wVk = keys[3].ki.wVk = VK_CONTROL;
-    keys[1].ki.wVk = keys[2].ki.wVk = 'V';
-    keys[2].ki.dwFlags = keys[3].ki.dwFlags = KEYEVENTF_KEYUP;
-    const UINT sent = SendInput(ARRAYSIZE(keys), keys, sizeof(INPUT));
-    if (sent && sent < ARRAYSIZE(keys)) {
-        const UINT release = sent == 2 ? 2 : 3;
-        SendInput(ARRAYSIZE(keys) - release, keys + release, sizeof(INPUT));
-    }
-    if (sent < 2) return "unavailable";
-    return clipboard.waitForRead() && sent == ARRAYSIZE(keys) ? "written" : "partial";
-}
 
 static int hexDigit(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -462,65 +534,192 @@ static std::wstring decodeText(const std::string& hex) {
     return value;
 }
 
-static bool caretAfterText(const Target& before, const Target& after, const std::wstring& text) {
-    ComPtr<IUIAutomationTextRange> inserted;
+struct PasteCheck {
+    ComPtr<IUIAutomationTextRange> start;
+    std::optional<std::wstring> expected;
+    std::optional<std::wstring> previousValue;
+};
+
+static std::optional<std::wstring> editorValue(IUIAutomationElement* element) {
+    ComPtr<IUIAutomationValuePattern> pattern;
+    if (!element || FAILED(element->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&pattern))) || !pattern)
+        return std::nullopt;
+    BSTR value = nullptr;
+    std::optional<std::wstring> result;
+    if (SUCCEEDED(pattern->get_CurrentValue(&value))) result.emplace(value ? value : L"", SysStringLen(value));
+    SysFreeString(value);
+    return result;
+}
+
+static PasteCheck preparePasteCheck(const Target& target, const std::wstring& text) {
+    PasteCheck check;
+    check.previousValue = editorValue(target.element.Get());
+    auto* selection = target.selection.Get();
+    ComPtr<IUIAutomationTextRange> start;
+    int moved = 0;
+    // Some providers advance a saved range during a paste. Anchor it before the affected text.
+    if (!selection || FAILED(selection->Clone(&start)) || !start ||
+        FAILED(start->MoveEndpointByRange(TextPatternRangeEndpoint_End, start.Get(), TextPatternRangeEndpoint_Start)) ||
+        FAILED(start->MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -1, &moved))) return check;
+    if (!moved) {
+        check.expected = text;
+        return check;
+    }
+    BSTR prefix = nullptr;
+    const bool readable = SUCCEEDED(start->GetText(-1, &prefix)) && prefix;
+    if (readable) {
+        check.start = std::move(start);
+        check.expected = std::wstring(prefix, SysStringLen(prefix)) + text;
+    }
+    SysFreeString(prefix);
+    return check;
+}
+
+static bool valueReflectsPaste(const std::wstring& before, const std::wstring& after, const std::wstring& text) {
+    if (before == after || after.size() < text.size() || after.size() - text.size() > before.size()) return false;
+    // A paste can replace a selection. Check that the text around the pasted span is unchanged.
+    const size_t prefix = std::mismatch(before.begin(), before.end(), after.begin(), after.end()).first - before.begin();
+    const size_t suffix = std::mismatch(before.rbegin(), before.rend(), after.rbegin(), after.rend()).first - before.rbegin();
+    const size_t outsidePaste = after.size() - text.size();
+    const size_t first = outsidePaste > suffix ? outsidePaste - suffix : 0;
+    return after.find(text, first) <= prefix;
+}
+
+static bool caretAfterText(const Target& before, const Target& after, const std::wstring& text, const PasteCheck* paste) {
     int selection = 0;
     if (!after.selection || FAILED(after.selection->CompareEndpoints(TextPatternRangeEndpoint_Start,
-        after.selection.Get(), TextPatternRangeEndpoint_End, &selection)) || selection ||
-        FAILED(before.selection->Clone(&inserted)) || !inserted ||
-        FAILED(inserted->MoveEndpointByRange(TextPatternRangeEndpoint_End, after.selection.Get(), TextPatternRangeEndpoint_Start))) return false;
+        after.selection.Get(), TextPatternRangeEndpoint_End, &selection)) || selection) return false;
 
+    ComPtr<IUIAutomationTextRange> inserted;
+    auto* start = paste ? paste->start.Get() : before.selection.Get();
+    if (start) {
+        if (FAILED(start->Clone(&inserted))) return false;
+    } else {
+        ComPtr<IUIAutomationTextPattern> pattern;
+        if (FAILED(after.element->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&pattern))) || !pattern ||
+            FAILED(pattern->get_DocumentRange(&inserted))) return false;
+    }
+    if (!inserted || FAILED(inserted->MoveEndpointByRange(TextPatternRangeEndpoint_End,
+        after.selection.Get(), TextPatternRangeEndpoint_Start))) return false;
+
+    const auto& expected = paste ? *paste->expected : text;
     BSTR value = nullptr;
-    const bool complete = SUCCEEDED(inserted->GetText(static_cast<int>(text.size() + 1), &value)) && value &&
-        SysStringLen(value) == text.size() && std::wmemcmp(value, text.data(), text.size()) == 0;
+    const bool complete = SUCCEEDED(inserted->GetText(static_cast<int>(expected.size() + 1), &value)) && value &&
+        SysStringLen(value) == expected.size() && std::wmemcmp(value, expected.data(), expected.size()) == 0;
     SysFreeString(value);
     return complete;
 }
 
 static Target advanceTarget(IUIAutomation* automation, DWORD appPid, const Target& before,
-    const std::wstring& text, const ChatTargetWatch& watch) {
-    // A chat editor with an internal caret stays guarded by the original input watcher.
-    if (!before.hasCaret()) return watch.unchanged() ? before : Target{};
-    const ULONGLONG deadline = GetTickCount64() + 250;
+    const std::wstring& text, const ChatTargetWatch* watch, const PasteCheck* paste = nullptr,
+    CaptureMode mode = CaptureMode::automatic) {
+    if (!before.hasCaret() && !paste) return {};
+    const ULONGLONG deadline = GetTickCount64() + (paste ? 850 : 250);
     do {
-        if (!watch.unchanged()) return {};
-        const Target after = capture(automation, appPid);
-        if (!watch.unchanged() || !sameEditor(automation, before, after)) return {};
+        if (watch && !watch->unchanged()) return {};
+        const Target after = capture(automation, appPid, mode);
+        if ((watch && !watch->unchanged()) || !sameEditor(automation, before, after)) return {};
         if (before.nativeEdit) {
             const size_t expected = before.selectionStart + text.size();
             if (after.nativeEdit && after.selectionStart == expected && after.selectionEnd == expected) return after;
-        } else if (before.selection) {
+        } else if (paste ? paste->expected.has_value() : before.selection.Get() != nullptr) {
             // UI Automation can report the caret after only the first keystrokes of a batch.
-            if (caretAfterText(before, after, text)) return after;
-        } else if (after.caret == before.caret && !EqualRect(&before.caretRect, &after.caretRect)) return after;
+            if (caretAfterText(before, after, text, paste)) return after;
+        } else if (!paste && before.caret && after.caret == before.caret &&
+            !EqualRect(&before.caretRect, &after.caretRect)) return after;
+        if (paste && paste->previousValue) {
+            const auto value = editorValue(after.element.Get());
+            if (value && valueReflectsPaste(*paste->previousValue, *value, text)) return after;
+        }
         Sleep(10);
     } while (GetTickCount64() < deadline);
     return {};
 }
 
+static const char* pasteText(IUIAutomation* automation, DWORD appPid, const Target* saved, const Target& current,
+    const std::wstring& text, ULONGLONG deadline, const ChatTargetWatch& watch, Target* next) {
+    const bool guarded = saved && saved->paste == PasteMode::guarded;
+    const ChatTargetWatch* guard = saved && (guarded || next || !saved->hasCaret()) ? &watch : nullptr;
+    ChatTargetWatch manualWatch;
+    if (current.paste == PasteMode::unverified) {
+        manualWatch.start(current.foreground, appPid, {});
+        if (!manualWatch.watching() || !manualWatch.unchanged()) return "moved";
+        guard = &manualWatch;
+    }
+    const auto targetUnchanged = [&] { return guarded ? watch.editorUnchanged() : !guard || guard->unchanged(); };
+    const auto check = preparePasteCheck(current, text);
+    ClipboardPaste clipboard(text);
+    if (!clipboard.snapshot()) return "unavailable";
+    const auto mode = writeCaptureMode(saved);
+    const Target confirmed = capture(automation, appPid, mode);
+    if (!confirmed.usesClipboard() || !sameEditor(automation, current, confirmed) ||
+        (saved && !sameTarget(automation, *saved, confirmed, watch)) ||
+        (!saved && current.hasCaret() && !sameTarget(automation, current, confirmed, watch)) ||
+        !targetUnchanged() || !stillFocused(confirmed)) return "moved";
+    // Leave time for confirming the edit and restoring the clipboard before the helper can time out.
+    if (GetTickCount64() > deadline || !clipboard.publish()) return "unavailable";
+    const Target& position = guarded && saved->caret ? *saved : confirmed;
+    if (!stillFocused(position) || !targetUnchanged()) return "moved";
+    if (!clipboard.ownsClipboard()) return "unavailable";
+    INPUT keys[4]{};
+    for (auto& key : keys) {
+        key.type = INPUT_KEYBOARD;
+        key.ki.dwExtraInfo = dictationInputTag;
+    }
+    keys[0].ki.wVk = keys[3].ki.wVk = VK_CONTROL;
+    keys[1].ki.wVk = keys[2].ki.wVk = 'V';
+    keys[2].ki.dwFlags = keys[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    const UINT sent = SendInput(ARRAYSIZE(keys), keys, sizeof(INPUT));
+    if (sent && sent < ARRAYSIZE(keys)) {
+        const UINT release = sent == 2 ? 2 : 3;
+        SendInput(ARRAYSIZE(keys) - release, keys + release, sizeof(INPUT));
+    }
+    if (sent < 2) return "unavailable";
+    if (sent == ARRAYSIZE(keys) && (current.nativeEdit || check.expected || check.previousValue)) {
+        auto after = advanceTarget(automation, appPid, current, text, guard, &check, mode);
+        if (after.foreground) {
+            if (next) *next = std::move(after);
+            return "written";
+        }
+    }
+    // A paste can read the clipboard more than once or well after SendInput returns.
+    // Keep the actual transcript available when the edit cannot be verified.
+    if (!clipboard.ownsClipboard()) return "partial";
+    clipboard.keepTranscript();
+    return "paste-unconfirmed";
+}
+
 static const char* insertText(IUIAutomation* automation, DWORD appPid, const Target* saved, const std::wstring& text,
     const ChatTargetWatch& watch, Target* next = nullptr) {
     if (text.empty()) return "unavailable";
-    if (next && !watch.unchanged()) return "moved";
+    const bool guarded = saved && saved->paste == PasteMode::guarded;
+    if ((next && !watch.unchanged()) || (guarded && !watch.editorUnchanged())) return "moved";
     const ULONGLONG started = GetTickCount64();
     const ULONGLONG pasteDeadline = started + 2900;
+    GUITHREADINFO originalInfo{};
+    const Target manualTarget = saved ? Target{} : foregroundTarget(appPid, originalInfo);
+    const HWND originalWindow = saved ? saved->foreground : manualTarget.foreground;
+    if (!originalWindow) return "moved";
     // The stop shortcut fires on keydown, and a ready transcript can arrive before keyup.
     const ULONGLONG releaseDeadline = started + 1500;
     while (modifiersDown()) {
-        if (saved && GetForegroundWindow() != saved->foreground) return "moved";
+        if (GetForegroundWindow() != originalWindow) return "moved";
         if (GetTickCount64() >= releaseDeadline) return "unavailable";
         Sleep(10);
     }
 
-    Target current = capture(automation, appPid);
-    if (!current.foreground || (saved && !sameTarget(automation, *saved, current, watch)) || (next && !watch.unchanged())) return "moved";
-    if (current.paste) {
-        const char* result = pasteText(automation, appPid, saved, current, text, pasteDeadline, watch, next != nullptr);
-        if (next && std::strcmp(result, "written") == 0) {
-            *next = advanceTarget(automation, appPid, current, text, watch);
-            if (!next->foreground) return "partial";
-        }
-        return result;
+    Target current = capture(automation, appPid, writeCaptureMode(saved));
+    if ((saved ? !sameTarget(automation, *saved, current, watch) : !sameFocus(manualTarget, current)) ||
+        (next && !watch.unchanged())) return "moved";
+    if (current.usesClipboard()) {
+        const char* result = pasteText(automation, appPid, saved, current, text, pasteDeadline, watch, next);
+        // A failed clipboard preparation can fall back to typing at a verified selection.
+        // Once Ctrl+V was sent, a late paste could otherwise duplicate the text.
+        if (guarded || current.paste != PasteMode::editable || !current.selection || std::strcmp(result, "unavailable") != 0)
+            return result;
+        Target confirmed = capture(automation, appPid);
+        if (!sameTarget(automation, current, confirmed, watch)) return "moved";
+        current = std::move(confirmed);
     }
     if (next && current.nativeEdit) {
         // Insert the batch in one edit so a caret move cannot split it across positions.
@@ -530,7 +729,7 @@ static const char* insertText(IUIAutomation* automation, DWORD appPid, const Tar
         DWORD_PTR result = 0;
         if (!SendMessageTimeoutW(confirmed.focus, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(text.c_str()),
             SMTO_ABORTIFHUNG | SMTO_BLOCK, 250, &result)) return "partial";
-        *next = advanceTarget(automation, appPid, confirmed, text, watch);
+        *next = advanceTarget(automation, appPid, confirmed, text, &watch);
         return next->foreground ? "written" : "partial";
     }
     if (current.excelCell && !beginExcelCellEdit(current)) return "unavailable";
@@ -550,7 +749,7 @@ static const char* insertText(IUIAutomation* automation, DWORD appPid, const Tar
     const UINT sent = SendInput(static_cast<UINT>(input.size()), input.data(), sizeof(INPUT));
     if (sent != input.size()) return sent ? "partial" : "unavailable";
     if (!next) return "written";
-    *next = advanceTarget(automation, appPid, current, text, watch);
+    *next = advanceTarget(automation, appPid, current, text, &watch);
     return next->foreground ? "written" : "partial";
 }
 
@@ -580,23 +779,28 @@ int main(int argc, char** argv) {
                 std::string verb;
                 DictationShortcut shortcut;
                 arguments >> verb >> shortcut.key >> shortcut.modifiers;
-                saved = capture(automation.Get(), appPid, &watch, shortcut, streaming);
-                const bool captured = saved.foreground && (streaming
-                    ? watch.watching() && watch.unchanged() && (saved.hasCaret() || saved.paste)
-                    : (watch.watching() ? watch.unchanged() : saved.hasCaret()));
-                if (captured) response = "captured";
+                saved = capture(automation.Get(), appPid, CaptureMode::guarded, &watch, shortcut);
+                if (streaming && saved.usesClipboard() && !saved.nativeEdit && !saved.selection &&
+                    saved.paste != PasteMode::guarded && !editorValue(saved.element.Get())) saved.paste = PasteMode::guarded;
+                const bool guarded = saved.paste == PasteMode::guarded;
+                const bool captured = saved.foreground && (saved.hasCaret() || saved.usesClipboard()) &&
+                    (guarded ? watch.editorUnchanged() :
+                        ((!streaming && saved.hasCaret()) || (watch.watching() && watch.unchanged())));
+                if (captured) response = guarded ? "paste-on-stop" : "captured";
                 else saved = {};
-                if (!captured || (!streaming && saved.hasCaret())) watch.stop();
+                if (!captured || (!guarded && !streaming && saved.hasCaret())) watch.stop();
             } else if (command == "clear") {
                 watch.stop();
                 saved = {};
                 response = "ok";
             } else if (command.rfind("insert ", 0) == 0) {
                 Target next;
-                response = insertText(automation.Get(), appPid, &saved, decodeText(command.substr(7)), watch, streaming ? &next : nullptr);
+                response = insertText(automation.Get(), appPid, &saved, decodeText(command.substr(7)), watch,
+                    streaming && saved.paste != PasteMode::guarded ? &next : nullptr);
                 saved = std::move(next);
                 if (!saved.foreground) watch.stop();
             } else if (command.rfind("current ", 0) == 0) {
+                watch.stop();
                 response = insertText(automation.Get(), appPid, nullptr, decodeText(command.substr(8)), watch);
                 saved = {};
             }

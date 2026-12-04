@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>EchoBuddy TSF 浏览器验证</title>
+<style>
+  body { font: 18px "Segoe UI", sans-serif; margin: 28px; }
+  input, [contenteditable] { display: block; box-sizing: border-box; width: 100%; font: inherit; padding: 8px; border: 1px solid #777; }
+  output { display: block; margin: 8px 0 28px; }
+</style>
+<label>普通输入框 <input id="plain" value="左右"></label><output id="plainResult">待验证</output>
+<label id="richLabel">富文本框</label>
+<div id="rich" contenteditable="true" role="textbox" aria-labelledby="richLabel">左右</div><output id="richResult">待验证</output>
+<script>
+  for (const id of ['plain', 'rich']) {
+    const field = document.getElementById(id);
+    field.addEventListener('input', () => {
+      const value = field.value ?? field.textContent;
+      document.getElementById(id + 'Result').textContent =
+        value === '左【EchoBuddy TSF 测试】右' ? '通过，原光标插入且只出现一次' : '当前内容与预期不同';
+    });
+  }
+</script>
+</html>

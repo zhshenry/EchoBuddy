@@ -14,7 +14,9 @@
     "prepare:speech": "node tooling/speech-assets.mjs",
     "build": "vite build && node tooling/build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/*.test.ts",
+    "test": "tsx --test tests/*.test.ts && node --test tooling/*.test.mjs",
+    "release:publish": "node tooling/publish-release.mjs",
+    "release:promote": "node tooling/promote-release.mjs",
     "dist:installer": "npm run prepare:speech && npm run typecheck && npm run test && npm run build && node tooling/installer.mjs"
   },
   "dependencies": {
