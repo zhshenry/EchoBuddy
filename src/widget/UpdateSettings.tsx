@@ -1,4 +1,5 @@
 import { ArrowUpRight, DownloadSimple, Waveform, X } from '@phosphor-icons/react';
+import { useState } from 'react';
 import type { UpdateStatus } from '../../shared/desktop';
 
 export function UpdateSettings({ update, blocked, showReleaseLink = false }: {
@@ -29,6 +30,27 @@ export function UpdateSettings({ update, blocked, showReleaseLink = false }: {
     {downloading && <progress aria-label="更新下载进度" value={update.progress} max={100} />}
     {ready && blocked && <p className="update-hold">{blocked}</p>}
   </section>;
+}
+
+export function PrereleaseSetting({ enabled }: { enabled: boolean }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  async function change(value: boolean) {
+    setSaving(true); setError('');
+    try {
+      if (!await window.echoBuddy.setPrereleaseUpdates(value)) setError('无法保存更新偏好，请稍后重试。');
+    } catch { setError('无法保存更新偏好，请稍后重试。'); }
+    finally { setSaving(false); }
+  }
+  return <div className="update-channel">
+    <label className="row">
+      <span className="update-channel-title">接收预发布更新 <small className="beta-tag">BETA</small></span>
+      <input type="checkbox" role="switch" checked={enabled} disabled={saving}
+        aria-label="接收预发布更新" aria-describedby="prerelease-description" onChange={event => void change(event.target.checked)} />
+    </label>
+    <p id="prerelease-description">开启后可接收 RC 候选版本和正式版。关闭后停止接收 RC，不会降级当前版本。</p>
+    {error && <p role="alert">{error}</p>}
+  </div>;
 }
 
 export function UpdateNotice({ version, install, dismiss }: { version: string; install: () => void; dismiss: () => void }) {

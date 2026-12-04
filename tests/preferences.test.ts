@@ -16,6 +16,18 @@ function testSettings(t: TestContext) {
   return file;
 }
 
+test('prerelease reception defaults off, rejects invalid legacy values, and persists across reloads', t => {
+  const file = testSettings(t);
+  assert.equal(loadPreferences(file).allowPrerelease, false);
+  writeFileSync(file, JSON.stringify({ allowPrerelease: 'true' }));
+  assert.equal(loadPreferences(file).allowPrerelease, false);
+  const saved = loadPreferences(file);
+  savePreferences(file, { ...saved, allowPrerelease: true });
+  assert.equal(loadPreferences(file).allowPrerelease, true);
+  savePreferences(file, { ...saved, allowPrerelease: false });
+  assert.equal(loadPreferences(file).allowPrerelease, false);
+});
+
 test('legacy settings keep the shortcut, avatar, and overlay position', t => {
   const file = testSettings(t);
   const legacy = { avatar: 'drop:coral', position: { x: 200, y: 100 } };
@@ -23,7 +35,7 @@ test('legacy settings keep the shortcut, avatar, and overlay position', t => {
   assert.deepEqual(loadPreferences(file), {
     ...legacy, shortcuts: { dictation: 'F8', meeting: 'Ctrl+Alt+Shift+R' },
     recordingMode: 'dictation', writeTiming: 'sentence', dockOnEdge: true, languages: [...RECOGNITION_LANGUAGES],
-    meetingSources: ['microphone'], hotwords: [],
+    meetingSources: ['microphone'], hotwords: [], allowPrerelease: false,
   });
 });
 

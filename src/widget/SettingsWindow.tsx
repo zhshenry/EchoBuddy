@@ -9,7 +9,7 @@ import { MeetingRecords } from './MeetingRecords';
 import { LanguageSelector, WriteOptions } from './SpeechOptions';
 import { refreshSettingsDragRegion } from './settings-drag-region';
 import { SpeakerSettings } from './SpeakerSettings';
-import { UpdateSettings } from './UpdateSettings';
+import { PrereleaseSetting, UpdateSettings } from './UpdateSettings';
 import { FeedbackPanel } from '../views/FeedbackPanel';
 
 const pages = [
@@ -165,6 +165,7 @@ export function SettingsWindow({ dictation, meeting, preferences, update }: Desk
         {page === 'updates' && <section className="settings-section settings-updates">
           <h2>版本更新</h2>
           <UpdateSettings update={update} blocked={updateBlocked} showReleaseLink />
+          <PrereleaseSetting enabled={update.allowPrerelease} />
         </section>}
       </div>}
     </div>

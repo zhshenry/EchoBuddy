@@ -15,7 +15,9 @@ export class Microphone {
   ) {}
 
   async start(): Promise<void> {
-    const context = this.context = new AudioContext({ sampleRate: SPEECH_SAMPLE_RATE });
+    // Keep capture running independently of the system playback device.
+    const options = { sampleRate: SPEECH_SAMPLE_RATE, sinkId: { type: 'none' as const } };
+    const context = this.context = new AudioContext(options);
     await Promise.all([context.resume(), context.audioWorklet.addModule(new URL('./voice-frames.js', window.location.href))]);
     if (this.stopped) return;
 
