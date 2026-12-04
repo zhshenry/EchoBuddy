@@ -145,11 +145,19 @@ export function createOverlay(
     trackingPointer = enabled;
     syncPointerTracking();
   }
-  window.on('show', syncPointerTracking);
-  window.on('hide', () => {
+  function pausePointerTracking() {
     stopCompactDrag();
     if (motion) finishDockMotion(motion);
+    collapseArmed = false;
+    outsideSince = undefined;
     clearTimeout(pointerTimer);
+  }
+  window.on('hide', pausePointerTracking);
+  window.on('minimize', pausePointerTracking);
+  window.on('show', syncPointerTracking);
+  window.on('restore', () => {
+    if (layout) applyShape();
+    syncPointerTracking();
   });
   window.webContents.on('did-start-loading', () => {
     stopCompactDrag();
@@ -227,6 +235,7 @@ export function createOverlay(
       collapseArmed = false;
       outsideSince = undefined;
       setCompact(false);
+      if (window.isMinimized()) window.restore();
       if (!window.isVisible()) window.showInactive();
     },
     setPanelOpen(open: boolean) { panelOpen = open; outsideSince = undefined; },
