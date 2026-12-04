@@ -11,8 +11,8 @@ inline constexpr CLSID serviceId{0xd49ea415,0xebd5,0x47ba,{0xae,0x3a,0xae,0x59,0
 inline constexpr GUID profileId{0x88a640cb,0xf600,0x45dc,{0x86,0xb8,0x26,0xd9,0xb9,0x0f,0x27,0xcb}};
 inline constexpr UINT wake = WM_APP + 173;
 inline constexpr DWORD maxChars = 32768;
-enum class Operation : DWORD { capture = 1, write, observe };
-enum class Reply : DWORD { unsupported, captured, written, moved, uncertain, observed, waiting };
+enum class Operation : DWORD { capture = 1, write, observe, selection, replace };
+enum class Reply : DWORD { unsupported, captured, written, moved, uncertain, observed, waiting, selected };
 struct Request {
     GUID ticket;
     ULONGLONG focus, root, deadline;
@@ -94,19 +94,20 @@ inline Reply ask(HWND root, HWND focus, REFGUID ticket, Operation operation, con
     std::vector<BYTE> frame(sizeof(request) + text.size() * sizeof(wchar_t));
     memcpy(frame.data(), &request, sizeof(request));
     if (!text.empty()) memcpy(frame.data()+sizeof(request), text.data(), text.size()*sizeof(wchar_t));
-    const Reply unknown = operation == Operation::write ? Reply::uncertain : Reply::unsupported;
+    const Reply unknown = operation == Operation::write || operation == Operation::replace ? Reply::uncertain : Reply::unsupported;
     if (!transfer(pipe.value, true, frame.data(), static_cast<DWORD>(frame.size()), count, deadline) || count != frame.size()) return unknown;
     std::vector<BYTE> answer(sizeof(Reply) + (observation ? maxChars * sizeof(wchar_t) : 0));
     if (!transfer(pipe.value, false, answer.data(), static_cast<DWORD>(answer.size()), count, deadline) || count < sizeof(Reply)) return unknown;
     Reply reply{}; memcpy(&reply, answer.data(), sizeof(reply));
-    if (operation == Operation::observe && observation && reply == Reply::observed && (count - sizeof(Reply)) % sizeof(wchar_t) == 0) {
+    if (observation && ((operation == Operation::observe && reply == Reply::observed) ||
+        (operation == Operation::selection && reply == Reply::selected)) && (count - sizeof(Reply)) % sizeof(wchar_t) == 0) {
         observation->assign(reinterpret_cast<const wchar_t*>(answer.data() + sizeof(Reply)), (count - sizeof(Reply)) / sizeof(wchar_t));
         return reply;
     }
     if (count != sizeof(Reply)) return unknown;
     if (reply == Reply::unsupported || reply == Reply::moved ||
         (operation == Operation::capture && reply == Reply::captured) ||
-        (operation == Operation::write && (reply == Reply::written || reply == Reply::uncertain)) ||
+        ((operation == Operation::write || operation == Operation::replace) && (reply == Reply::written || reply == Reply::uncertain)) ||
         (operation == Operation::observe && reply == Reply::waiting)) return reply;
     return unknown;
 }

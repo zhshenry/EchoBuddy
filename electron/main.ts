@@ -30,6 +30,7 @@ import { TEXT_MODES, type TextMode, type TranslationLanguage, type TextServiceDr
 import { TextService } from './text-service';
 import { MeetingSummaries, formatMeetingSummary } from './meeting/summary';
 import { WordLearning } from './word-learning';
+import { VoiceEdit } from './voice-edit';
 
 const uiUrl = 'echobuddy://app/index.html';
 const settingsUrl = uiUrl + '?view=settings';
@@ -299,10 +300,14 @@ async function start() {
     overlay.setAttention(!!(value.pending || value.message || meeting.snapshot().message));
     say('dictation:state', value);
   }, text => clipboard.writeText(text), value => wordLearning.capture(value && { ...value, observable: value.observable && supportsHotwords(saved.languages) }));
+  const voiceEdit = new VoiceEdit(speech, input, () => textService.snapshot(), value => {
+    overlay.setAttention(value.status !== 'idle' || !!(dictation.snapshot().pending || dictation.snapshot().message || meeting.snapshot().message));
+    say('edit:state', value);
+  }, text => clipboard.writeText(text));
   let editing: RecordingMode | null = null;
   const updateEnabled = app.isPackaged && existsSync(join(process.resourcesPath, 'app-update.yml'));
   const updates = new AppUpdates(app.getVersion(), updateEnabled ? autoUpdater : null, value => say('update:state', value),
-    () => editing !== null || speaker.active || meeting.active || dictation.blocksInstall(), saved.allowPrerelease);
+    () => editing !== null || speaker.active || meeting.active || dictation.blocksInstall() || voiceEdit.blocksInstall(), saved.allowPrerelease);
 
   const shortcutActive: Preferences['shortcutActive'] = { dictation: false, meeting: false };
   let quitting = false;
@@ -329,15 +334,18 @@ async function start() {
   }
   function toggle(requested?: RecordingMode) {
     if (quitting || editing || speaker.active || updates.isInstalling()) return;
-    const active = meeting.active ? 'meeting' : dictation.snapshot().phase !== 'idle' ? 'dictation' : null;
+    const active = meeting.active ? 'meeting' : dictation.snapshot().phase !== 'idle' || voiceEdit.active ? 'dictation' : null;
     if (requested && active && requested !== active) return;
     const mode = active ?? requested ?? saved.recordingMode;
     closeLanguagePanel();
     if (!window.isVisible()) window.showInactive();
     if (mode === 'meeting') {
       if (meeting.active) meeting.stop();
-      else { wordLearning.capture(); meeting.start(saved.meetingSources, saved.languages.length === 1 ? saved.languages[0] : 'auto'); }
+      else { wordLearning.capture(); voiceEdit.end(); meeting.start(saved.meetingSources, saved.languages.length === 1 ? saved.languages[0] : 'auto'); }
       return;
+    }
+    if (saved.textMode === 'edit') {
+      wordLearning.capture(); voiceEdit.toggle(shortcutActive.dictation ? saved.shortcuts.dictation : undefined); return;
     }
     dictation.toggle(shortcutActive.dictation ? saved.shortcuts.dictation : undefined, saved.writeTiming,
       supportsHotwords(saved.languages) ? saved.hotwords : [], textService.prepare(saved.textMode, saved.translationLanguage,
@@ -396,21 +404,27 @@ async function start() {
     dictation: dictation.snapshot(), meeting: meeting.snapshot(), update: updates.snapshot(), preferences: prefs(), dock: overlay.snapshot(), textService: textService.state(),
   }), 'all');
   handle('dictation:toggle', () => toggle());
-  handle('dictation:recording', (id: string) => dictation.recording(id));
-  handle('dictation:transcribe', (id: string, audio: Uint8Array) => dictation.transcribe(id, audio));
+  handle('dictation:recording', (id: string) => voiceEdit.owns(id) ? voiceEdit.recording(id) : dictation.recording(id));
+  handle('dictation:transcribe', (id: string, audio: Uint8Array) => voiceEdit.owns(id) ? voiceEdit.transcribe(id, audio) : dictation.transcribe(id, audio));
   handle('dictation:write-progress', (id: string, text: string) => {
     if (typeof text === 'string') return dictation.writeProgress(id, text);
   });
   handle('dictation:complete', (id: string, text: string, error?: string) => {
-    if (typeof text === 'string' && (error === undefined || typeof error === 'string')) return dictation.complete(id, text, error);
+    if (typeof text === 'string' && (error === undefined || typeof error === 'string')) return voiceEdit.owns(id) ? voiceEdit.complete(id, text, error) : dictation.complete(id, text, error);
   });
   handle('dictation:insert-pending', () => dictation.insertPending());
   handle('dictation:copy', () => dictation.copyPending());
   handle('dictation:clear-transcript', () => dictation.clearTranscript());
   handle('dictation:clear-message', () => dictation.showMessage(''));
+  handle('edit:snapshot', () => voiceEdit.snapshot(), 'both');
+  handle('edit:retry', () => voiceEdit.retry());
+  handle('edit:cancel', () => voiceEdit.cancel());
+  handle('edit:apply', () => voiceEdit.apply());
+  handle('edit:copy', (original: boolean) => voiceEdit.copy(original === true));
+  handle('edit:end', () => voiceEdit.end());
   handle('text:service', () => textService.state(), 'both');
   handle('text:save-service', async (draft: TextServiceDraft) => {
-    if (dictation.snapshot().phase !== 'idle' || meeting.active) throw new Error('本次录音或文字处理结束后可更改模型配置。');
+    if (dictation.snapshot().phase !== 'idle' || meeting.active || voiceEdit.active) throw new Error('本次录音或文字处理结束后可更改模型配置。');
     const state = await textService.save(draft);
     say('text:service-state', state);
     return state;
@@ -489,7 +503,7 @@ async function start() {
     return profiles;
   }, 'settings');
   handle('speaker:begin', (mode: SpeakerCapture, target?: VoiceprintEnrollment) =>
-    editing || meeting.active || updates.isInstalling() || dictation.snapshot().phase !== 'idle' ? null : speaker.begin(mode, target), 'settings');
+    editing || meeting.active || updates.isInstalling() || voiceEdit.active || dictation.snapshot().phase !== 'idle' ? null : speaker.begin(mode, target), 'settings');
   handle('speaker:finish', async (id: string, audio: Uint8Array) => {
     const result = await speaker.finish(id, audio);
     if (result.type === 'enrollment' && result.saved) publishLibrary();
@@ -523,9 +537,9 @@ async function start() {
   }, 'settings');
   handle('hotwords:delete', (text: string) => saveHotwords(saved.hotwords.filter(word => word.text !== text)), 'settings');
   handle('preferences:recording-mode', (mode: RecordingMode) => {
-    if (!AVAILABLE_RECORDING_MODES.includes(mode) || meeting.active || dictation.snapshot().phase !== 'idle' || mode === saved.recordingMode) return;
+    if (!AVAILABLE_RECORDING_MODES.includes(mode) || meeting.active || voiceEdit.active || dictation.snapshot().phase !== 'idle' || mode === saved.recordingMode) return;
     saved.recordingMode = mode;
-    if (mode === 'meeting') wordLearning.capture();
+    if (mode === 'meeting') { wordLearning.capture(); voiceEdit.end(); }
     updatePreferences();
   }, 'both');
   handle('preferences:meeting-source', (source: MeetingSource) => {
@@ -536,22 +550,24 @@ async function start() {
     updatePreferences();
   }, 'both');
   handle('preferences:write-timing', (timing: WriteTiming) => {
-    if ((timing !== 'streaming' && timing !== 'sentence') || dictation.snapshot().phase !== 'idle' || timing === saved.writeTiming) return;
+    if ((timing !== 'streaming' && timing !== 'sentence') || voiceEdit.active || dictation.snapshot().phase !== 'idle' || timing === saved.writeTiming) return;
     saved.writeTiming = timing;
-    if (timing === 'streaming') saved.textMode = 'original';
+    if (timing === 'streaming') { voiceEdit.end(); saved.textMode = 'original'; }
     updatePreferences();
   }, 'both');
   handle('preferences:text-mode', (mode: TextMode) => {
-    if (!TEXT_MODES.includes(mode) || dictation.snapshot().phase !== 'idle' || meeting.active) return;
+    if (!TEXT_MODES.includes(mode) || voiceEdit.active || dictation.snapshot().phase !== 'idle' || meeting.active) return;
+    if (mode !== saved.textMode) voiceEdit.end();
     saved.textMode = mode;
+    if (mode === 'edit') { wordLearning.capture(); saved.recordingMode = 'dictation'; }
     if (mode !== 'original' && saved.writeTiming !== 'sentence') {
       saved.writeTiming = 'sentence';
-      dictation.showMessage('已切换为整句写入。');
+      if (mode !== 'edit') dictation.showMessage('已切换为整句写入。');
     }
     updatePreferences();
   }, 'both');
   handle('preferences:translation-language', (language: TranslationLanguage) => {
-    if (!['en', 'zh'].includes(language) || dictation.snapshot().phase !== 'idle' || meeting.active) return;
+    if (!['en', 'zh'].includes(language) || voiceEdit.active || dictation.snapshot().phase !== 'idle' || meeting.active) return;
     saved.translationLanguage = language;
     updatePreferences();
   }, 'both');
@@ -575,7 +591,7 @@ async function start() {
     return true;
   }, 'settings');
   handle('preferences:begin-shortcut', (mode: RecordingMode) => {
-    if (!AVAILABLE_RECORDING_MODES.includes(mode) || editing || speaker.active || meeting.active || updates.isInstalling() ||
+    if (!AVAILABLE_RECORDING_MODES.includes(mode) || editing || speaker.active || meeting.active || voiceEdit.active || updates.isInstalling() ||
         dictation.snapshot().phase !== 'idle') return false;
     globalShortcut.unregisterAll();
     for (const item of AVAILABLE_RECORDING_MODES) shortcutActive[item] = false;
@@ -613,6 +629,7 @@ async function start() {
 
   window.webContents.on('render-process-gone', () => {
     if (quitting || window.isDestroyed()) return;
+    voiceEdit.end();
     const id = dictation.snapshot().sessionId;
     dictation.cancelProcessing();
     if (id) void dictation.complete(id, '', '浮窗已重新启动，请重试听写。');
@@ -631,6 +648,7 @@ async function start() {
     }
     quitting = true;
     wordLearning.stop(false);
+    voiceEdit.end(false);
     dictation.cancelProcessing();
     summaries.close();
     timers.forEach(clearTimeout);

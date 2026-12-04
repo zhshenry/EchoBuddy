@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { recordFeedbackEvent } from './feedback-service';
 import type { ObservedText } from '../shared/word-learning';
+import { EDIT_RESULT_MAX, EDIT_SOURCE_MAX, type SelectedText } from '../shared/voice-edit';
 
 export type WriteResult = 'written' | 'moved' | 'partial' | 'paste-unconfirmed' | 'unavailable';
 export type CaptureResult = 'captured' | 'paste-on-stop' | 'unavailable';
@@ -14,7 +15,12 @@ export class WindowsInput {
   constructor(private readonly executable: string) {}
 
   async capture(shortcut?: string, streaming = false): Promise<CaptureResult> {
-    let command = streaming ? 'capture-stream' : 'capture';
+    const value = await this.ask(this.captureCommand(streaming ? 'capture-stream' : 'capture', shortcut));
+    const result = value === 'captured-tsf' ? 'captured' : value === 'captured' || value === 'paste-on-stop' ? value : 'unavailable';
+    recordFeedbackEvent({ stage: 'input:capture', status: value === 'captured-tsf' ? value : result });
+    return result;
+  }
+  private captureCommand(command: string, shortcut?: string): string {
     if (shortcut) {
       const parts = shortcut.split('+');
       const key = parts.pop()!;
@@ -24,11 +30,23 @@ export class WindowsInput {
         (Number(parts.includes('Shift')) << 2) | (Number(parts.includes('Win')) << 3);
       command += ` ${code} ${modifiers}`;
     }
-    const value = await this.ask(command);
-    const result = value === 'captured-tsf' ? 'captured' : value === 'captured' || value === 'paste-on-stop' ? value : 'unavailable';
-    recordFeedbackEvent({ stage: 'input:capture', status: value === 'captured-tsf' ? value : result });
+    return command;
+  }
+  async readSelection(shortcut?: string): Promise<SelectedText> {
+    const value = await this.ask(this.captureCommand('select', shortcut));
+    const prefix = value.startsWith('selected ') ? 'selected ' : value.startsWith('copy-selected ') ? 'copy-selected ' : '';
+    const hex = prefix ? value.slice(prefix.length) : '';
+    return hex && hex.length <= EDIT_SOURCE_MAX * 4 && hex.length % 4 === 0 && /^[\da-f]+$/i.test(hex)
+      ? { status: 'selected', text: Buffer.from(hex, 'hex').toString('utf16le'), replaceable: prefix === 'selected ' } : { status: 'unavailable' };
+  }
+  async replaceSelection(text: string): Promise<WriteResult> {
+    if (!this.child || !text || text.length > EDIT_RESULT_MAX) return 'moved';
+    const value = await this.ask('replace ' + Buffer.from(text, 'utf16le').toString('hex'));
+    const result = value === 'written-edit' ? 'written' : value === 'moved' ? 'moved' : 'partial';
+    recordFeedbackEvent({ stage: 'input:replace-selection', status: result });
     return result;
   }
+  clearSelection(): void { if (this.child) void this.ask('end-edit').catch(() => {}); }
   async insert(text: string, original: boolean): Promise<WriteResult> {
     const command = original ? 'insert' : 'current';
     const value = await this.ask(command + ' ' + Buffer.from(text, 'utf16le').toString('hex'));

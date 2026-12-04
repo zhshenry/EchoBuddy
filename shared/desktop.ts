@@ -3,6 +3,7 @@ import type { RecognitionLanguage } from './speech-contracts';
 import type { SpeakerCapture, SpeakerCaptureResult, VoiceprintEnrollment, VoiceprintId, VoiceprintProfile } from './speaker-contracts';
 import type { TextMode, TextResult, TextServiceBridge, TextServiceState, TranslationLanguage } from './text-processing';
 import type { WordLearningBridge } from './word-learning';
+import type { VoiceEditBridge } from './voice-edit';
 
 export const SHORT_DICTATION_MAX_SECONDS = 120;
 
@@ -81,6 +82,7 @@ export type OverlayPointer = { x: number; y: number } | null;
 export type LanguagePanelAnchor = { left: number; right: number; top: number; bottom: number };
 
 export interface DesktopBridge {
+  edit: VoiceEditBridge;
   learning: WordLearningBridge;
   onHotwords(handle: (words: Hotword[]) => void): () => void;
   text: TextServiceBridge;

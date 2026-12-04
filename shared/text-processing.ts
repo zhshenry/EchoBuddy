@@ -1,13 +1,14 @@
 import type { MeetingSpeaker } from './meeting-contracts';
 
-export const TEXT_MODES = ['original', 'tidy', 'translate'] as const;
+export const TEXT_MODES = ['original', 'tidy', 'translate', 'edit'] as const;
 export type TextMode = typeof TEXT_MODES[number];
+export type GeneratedTextMode = 'tidy' | 'translate';
 export type TranslationLanguage = 'en' | 'zh';
 export interface TextServiceDraft { baseUrl: string; model: string; apiKey?: string; clearKey?: boolean; }
 export interface TextServiceState { baseUrl: string; model: string; hasKey: boolean; configured: boolean; message: string; }
 export const initialTextService: TextServiceState = { baseUrl: '', model: '', hasKey: false, configured: false, message: '' };
 export interface TextResult {
-  mode: Exclude<TextMode, 'original'>;
+  mode: GeneratedTextMode;
   status: 'processing' | 'done' | 'failed' | 'cancelled';
   original: string;
   text: string;

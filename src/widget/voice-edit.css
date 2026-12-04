@@ -1,0 +1,12 @@
+.edit-confirm-note{display:flex;align-items:center;justify-content:center;width:var(--inline-control-width);min-height:30px;background:#f2f3f4;border:1px solid var(--line);border-radius:9px;color:var(--muted);font-size:var(--control-text-size);box-sizing:border-box}
+.voice-edit .text-result-tabs{display:flex;align-items:center;gap:7px}
+.edit-rounds{margin-left:auto;font-size:var(--caption-size);color:var(--muted)}
+.edit-text{font-size:var(--secondary-text-size);line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere;max-height:210px;overflow:auto;margin:13px 0;padding-right:3px}
+.edit-instruction{display:flex;flex-direction:column;gap:4px;margin:12px 0;padding:9px 11px;background:#f5f6f7;border-radius:8px;color:var(--muted);font-size:var(--caption-size);line-height:1.6;overflow-wrap:anywhere;max-height:90px;overflow:auto}
+.edit-instruction strong{font-weight:600;color:var(--ink)}
+.edit-actions{flex-wrap:wrap;gap:8px;margin-top:12px}
+.edit-actions .edit-secondary{background:#f4f5f6;color:var(--muted)}
+.edit-generating{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:12px 0;font-size:var(--caption-size);color:var(--muted)}
+.edit-message{font-size:var(--caption-size);line-height:1.6;color:var(--muted);overflow-wrap:anywhere;margin:11px 0 0}
+.edit-message[data-warning=true]{color:var(--acc-deep)}
+.edit-mode-title{font-size:var(--control-text-size);font-weight:600;color:var(--muted);white-space:nowrap}

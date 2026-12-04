@@ -12,6 +12,8 @@ import { SpeakerSettings } from './SpeakerSettings';
 import { PrereleaseSetting, UpdateSettings } from './UpdateSettings';
 import { FeedbackPanel } from '../views/FeedbackPanel';
 import { TextProcessingOptions, TextServiceSettings } from './TextProcessing';
+import { useVoiceEdit } from './VoiceEditing';
+import { voiceEditBusy } from '../../shared/voice-edit';
 
 const pages = [
   { id: 'voice', label: '语音', icon: Microphone },
@@ -44,9 +46,10 @@ export function SettingsWindow({ dictation, meeting, preferences, update, textSe
   const palette = botAvatarColors.find(item => item.id === color)!;
   const voiceTheme = { '--accent': palette.lo, '--tint': palette.soft } as CSSProperties;
   const meetingBusy = meeting.phase !== 'idle';
-  const busy = meetingBusy || dictation.phase !== 'idle';
+  const voiceEdit = useVoiceEdit();
+  const busy = meetingBusy || dictation.phase !== 'idle' || voiceEditBusy(voiceEdit);
   const updateBlocked = meetingBusy ? '会议录音保存后可安装' : busy ? '本次听写完成后可安装'
-    : dictation.pending ? '请先写入或复制本次转写' : binding ? '请先完成快捷键设置' : '';
+    : dictation.pending ? '请先写入或复制本次转写' : voiceEdit.original && voiceEdit.status !== 'applied' ? '请先结束本次改稿' : binding ? '请先完成快捷键设置' : '';
 
   useLayoutEffect(() => { title.current?.focus(); }, []);
   useEffect(() => {
@@ -122,8 +125,8 @@ export function SettingsWindow({ dictation, meeting, preferences, update, textSe
         {page === 'feedback' && <FeedbackPanel api={desktop.feedback} product="EchoBuddy" context="settings-feedback" />}
         {page === 'voice' && <>
           <section className="settings-section settings-inline-row" style={voiceTheme}>
-            <h2>写入时机</h2>
-            <WriteOptions timing={preferences.writeTiming} busy={busy} />
+            <h2>{preferences.textMode === 'edit' ? '替换方式' : '写入时机'}</h2>
+            {preferences.textMode === 'edit' ? <span className="edit-confirm-note">预览后确认</span> : <WriteOptions timing={preferences.writeTiming} busy={busy} />}
           </section>
           <section className="settings-section settings-inline-row" style={voiceTheme}>
             <h2>识别语言</h2>

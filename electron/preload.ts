@@ -8,6 +8,15 @@ function listen<T>(channel: string, callback: (value: T) => void): () => void {
 }
 
 const bridge: DesktopBridge = {
+  edit: {
+    snapshot: () => ipcRenderer.invoke('edit:snapshot'),
+    retry: () => ipcRenderer.invoke('edit:retry'),
+    cancel: () => ipcRenderer.invoke('edit:cancel'),
+    apply: () => ipcRenderer.invoke('edit:apply'),
+    copy: original => ipcRenderer.invoke('edit:copy', original),
+    end: () => ipcRenderer.invoke('edit:end'),
+    onState: callback => listen('edit:state', callback),
+  },
   learning: {
     snapshot: () => ipcRenderer.invoke('learning:snapshot'),
     open: selected => ipcRenderer.invoke('learning:open', selected),

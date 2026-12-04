@@ -1,14 +1,14 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash } from 'node:crypto';
-import type { TextMode, TextServiceDraft, TextServiceState, TranslationLanguage } from '../shared/text-processing';
+import type { GeneratedTextMode, TextMode, TextServiceDraft, TextServiceState, TranslationLanguage } from '../shared/text-processing';
 import { initialTextService } from '../shared/text-processing';
 import { recordFeedbackEvent } from './feedback-service';
 
 type Crypto = { encrypt(value: string): Promise<Buffer>; decrypt(value: Buffer): Promise<string> };
 export type ModelMessage = { role: 'system' | 'user'; content: string };
 export type ModelClient = { model: string; cacheKey: string; request(messages: ModelMessage[], signal: AbortSignal, timeoutMs?: number): Promise<string> };
-export type DictationProcessor = { mode: Exclude<TextMode, 'original'>; run(text: string, signal: AbortSignal): Promise<string> };
+export type DictationProcessor = { mode: GeneratedTextMode; run(text: string, signal: AbortSignal): Promise<string> };
 type Configuration = { baseUrl: string; model: string; encryptedKey: string };
 
 export class TextServiceError extends Error {
@@ -96,7 +96,7 @@ export class TextService {
   }
 
   prepare(mode: TextMode, language: TranslationLanguage, terms: readonly string[] = []): DictationProcessor | undefined {
-    if (mode === 'original') return;
+    if (mode === 'original' || mode === 'edit') return;
     const spellings = [...terms];
     let client: ModelClient | undefined;
     let failure: unknown;

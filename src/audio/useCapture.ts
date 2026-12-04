@@ -18,6 +18,11 @@ export function useCapture({ phase, sessionId, clearRevision, hotwordsActive }: 
     const desktop = window.echoBuddy;
     if (!sessionId) {
       setDraft('');
+      const current = running.current;
+      if (current && !current.stopping) {
+        current.stopping = true;
+        void current.capture.stop().catch(() => {}).finally(() => { if (running.current === current) running.current = undefined; });
+      }
       return;
     }
     if (phase === 'preparing' && running.current?.id !== sessionId) {

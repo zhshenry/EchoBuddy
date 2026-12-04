@@ -1,7 +1,7 @@
 .text-processing-title{display:inline-flex;align-items:center;gap:6px}
 .text-beta{font-size:var(--caption-size);font-weight:400;line-height:1.35;border:1px solid var(--line);border-radius:4px;color:var(--muted);background:#f8f9fa;padding:1px 4px}
 .text-mode-options{width:var(--inline-control-width)}
-.text-mode-options>button{flex:1;min-width:0;padding-inline:5px}
+.settings-inline-row .segmented-options.text-mode-options>button{min-width:0;padding-inline:3px}
 .text-processing-options .settings-inline-row{width:100%;justify-content:space-between}
 .text-hint{font-size:var(--caption-size);line-height:1.6;color:var(--muted);margin:7px 0 0}
 .text-link{font:inherit;font-size:var(--caption-size);padding:0;border:0;background:transparent;color:var(--link);cursor:pointer}
@@ -67,4 +67,4 @@
 .meeting-summary-sources button:hover{background:var(--tint);color:var(--acc-deep)}
 .meeting-summary-tasks li>span{display:inline-block;margin:4px 16px 0 0;color:var(--muted);font-size:var(--caption-size)}
 .meeting-summary-meta{margin-bottom:12px}
-.segmented-options.text-mode-options{grid-template-columns:repeat(3,minmax(0,1fr))}
+.segmented-options.text-mode-options{grid-template-columns:repeat(4,minmax(0,1fr))}

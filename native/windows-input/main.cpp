@@ -830,6 +830,7 @@ int main(int argc, char** argv) {
         Target saved;
         SpeechCapture speechCapture;
         SpeechCapture observation;
+        SpeechCapture selection;
         ChatTargetWatch watch;
         bool streaming = false;
         std::string command;
@@ -837,7 +838,79 @@ int main(int argc, char** argv) {
             const char* response = "unavailable";
             std::string detail;
             const bool beginStreaming = command == "capture-stream" || command.rfind("capture-stream ", 0) == 0;
-            if (beginStreaming || command == "capture" || command.rfind("capture ", 0) == 0) {
+            if (command == "select" || command.rfind("select ", 0) == 0) {
+                observation = {}; selection = {}; speechCapture = {}; saved = {}; watch.stop();
+                GUITHREADINFO initialInfo{};
+                const auto initial = foregroundTarget(appPid, initialInfo);
+                if (initial.focus) speech::enableForKeyboard(initial.focus);
+                const auto until = GetTickCount64() + 1500;
+                while (modifiersDown() && GetForegroundWindow() == initial.foreground && GetTickCount64() < until) Sleep(10);
+                selection.target = speechTarget(automation.Get(), appPid);
+                auto& target = selection.target;
+                bool allowed = target.foreground && target.focus && target.foreground == initial.foreground && !modifiersDown() &&
+                    (target.nativeEdit || target.element);
+                if (allowed && target.element) {
+                    BOOL focused = FALSE, readonly = TRUE;
+                    ComPtr<IUIAutomationValuePattern> value;
+                    allowed = SUCCEEDED(target.element->get_CurrentHasKeyboardFocus(&focused)) && focused;
+                    if (SUCCEEDED(target.element->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&value))) && value &&
+                        SUCCEEDED(value->get_CurrentIsReadOnly(&readonly)) && readonly) allowed = false;
+                }
+                if (allowed && SUCCEEDED(CoCreateGuid(&selection.ticket))) {
+                    std::wstring text;
+                    const auto outcome = speech::ask(target.foreground, target.focus, selection.ticket, speech::Operation::selection, {}, &text);
+                    if (outcome == speech::Reply::selected && !text.empty() && text.size() <= 8192) { detail = "selected " + observationHex(text); response = detail.c_str(); }
+                }
+                // UIA may read a user-selected range, but never performs an unguarded replacement.
+                if (allowed && response == std::string("unavailable")) {
+                    if (!target.element && target.nativeEdit && automation) automation->GetFocusedElement(&target.element);
+                    BOOL focused = FALSE;
+                    ComPtr<IUIAutomationTextPattern> pattern;
+                    ComPtr<IUIAutomationTextRangeArray> ranges;
+                    ComPtr<IUIAutomationTextRange> range;
+                    int count{}, length{};
+                    if (target.element && enabledTextTarget(target.element.Get()) && belongsToWindow(target.element.Get(), target) &&
+                        SUCCEEDED(target.element->get_CurrentHasKeyboardFocus(&focused)) && focused &&
+                        SUCCEEDED(target.element->GetCurrentPatternAs(UIA_TextPatternId, IID_PPV_ARGS(&pattern))) && pattern &&
+                        SUCCEEDED(pattern->GetSelection(&ranges)) && ranges && SUCCEEDED(ranges->get_Length(&count)) && count == 1 &&
+                        SUCCEEDED(ranges->GetElement(0, &range)) && range &&
+                        SUCCEEDED(range->CompareEndpoints(TextPatternRangeEndpoint_Start, range.Get(), TextPatternRangeEndpoint_End, &length)) && length != 0 &&
+                        textRangeEditability(range.Get()) == Editability::writable) {
+                        BSTR value{};
+                        const HRESULT read = range->GetText(8193, &value);
+                        std::wstring text = value ? std::wstring(value, SysStringLen(value)) : std::wstring();
+                        SysFreeString(value);
+                        const auto current = speechTarget(automation.Get(), appPid);
+                        ComPtr<IUIAutomationTextRangeArray> confirmedRanges;
+                        ComPtr<IUIAutomationTextRange> confirmedRange;
+                        BOOL sameRange = FALSE;
+                        const bool unchangedSelection = SUCCEEDED(pattern->GetSelection(&confirmedRanges)) && confirmedRanges &&
+                            SUCCEEDED(confirmedRanges->get_Length(&count)) && count == 1 && SUCCEEDED(confirmedRanges->GetElement(0, &confirmedRange)) &&
+                            confirmedRange && SUCCEEDED(range->Compare(confirmedRange.Get(), &sameRange)) && sameRange;
+                        const bool sameField = target.nativeEdit ? sameFocus(target, current) && current.nativeEdit &&
+                            target.selectionStart == current.selectionStart && target.selectionEnd == current.selectionEnd : sameEditor(automation.Get(), target, current);
+                        if (SUCCEEDED(read) && !text.empty() && text.size() <= 8192 && text.find(L'\0') == std::wstring::npos &&
+                            text.find(L'\ufffc') == std::wstring::npos && unchangedSelection && sameField && !modifiersDown()) {
+                            detail = "copy-selected " + observationHex(text); response = detail.c_str();
+                        }
+                    }
+                }
+                if (detail.empty() || detail.rfind("copy-selected ", 0) == 0) selection = {};
+            } else if (command.rfind("replace ", 0) == 0) {
+                GUITHREADINFO info{};
+                const auto current = foregroundTarget(appPid, info);
+                const auto text = decodeText(command.substr(8));
+                response = "moved";
+                if (selection.ticket != GUID_NULL && !text.empty() && text.size() <= 16384 &&
+                    current.foreground == selection.target.foreground && current.focus == selection.target.focus && current.process == selection.target.process) {
+                    const auto outcome = speech::ask(current.foreground, current.focus, selection.ticket, speech::Operation::replace, text);
+                    response = outcome == speech::Reply::written ? "written-edit" : outcome == speech::Reply::moved || outcome == speech::Reply::unsupported ? "moved" : "partial";
+                }
+                selection = {};
+            } else if (command == "end-edit") {
+                selection = {}; response = "ok";
+            } else if (beginStreaming || command == "capture" || command.rfind("capture ", 0) == 0) {
+                selection = {};
                 observation = {};
                 watch.stop();
                 speechCapture = {};

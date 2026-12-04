@@ -19,7 +19,7 @@ fs.writeFileSync(path.join(user, 'settings.json'), JSON.stringify({ languages: [
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const windows = [], errors = [], checks = [], writes = [], network = [];
 let observed = { status: 'stopped' };
-global.__fixtureInput = { capture: async () => 'captured', clear() {}, close() {}, insert: async text => { writes.push(text); return 'written'; }, observe: async () => observed, stopObservation: async () => {} };
+global.__fixtureInput = { capture: async () => 'captured', clear() {}, close() {}, readSelection: async () => ({status:'unavailable'}), replaceSelection: async () => 'moved', clearSelection() {}, insert: async text => { writes.push(text); return 'written'; }, observe: async () => observed, stopObservation: async () => {} };
 global.__fixtureSpeech = { begin() {}, end() {}, transcribe: async () => '' };
 class SilentTray extends EventEmitter { setToolTip() {} setContextMenu() {} isDestroyed() { return !!this.gone; } destroy() { this.gone = true; } }
 for (const name of ['show', 'showInactive', 'focus', 'moveTop']) electron.BrowserWindow.prototype[name] = function () {};

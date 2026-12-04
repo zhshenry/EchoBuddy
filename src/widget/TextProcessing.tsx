@@ -5,7 +5,7 @@ import type { TextMode, TextResult, TextServiceDraft, TextServiceState, Translat
 import './text-processing.css';
 
 const desktop = window.echoBuddy;
-const modeNames: Record<TextMode, string> = { original: '原文', tidy: '整理', translate: '翻译' };
+const modeNames: Record<TextMode, string> = { original: '原文', tidy: '整理', translate: '翻译', edit: '改稿' };
 
 export function TextProcessingOptions({ preferences, service, busy, compact = false, style, openService }: {
   preferences: Preferences; service: TextServiceState; busy: boolean; compact?: boolean; style?: CSSProperties; openService?: () => void;
@@ -20,7 +20,7 @@ export function TextProcessingOptions({ preferences, service, busy, compact = fa
         </div>
       </div>
       {compact && <p className="text-hint">{preferences.textMode === 'original' ? '在本机识别，断网也能听写。' : service.configured
-        ? '停录后处理文字，再写入原输入位置。' : <>尚未配置文字模型。<button type="button" className="text-link" onClick={openService}>去配置</button></>}</p>}
+        ? preferences.textMode === 'edit' ? '选中文字后说修改要求，预览并确认后替换。' : '停录后处理文字，再写入原输入位置。' : <>尚未配置文字模型。<button type="button" className="text-link" onClick={openService}>去配置</button></>}</p>}
     </section>
     {preferences.textMode === 'translate' && <section className="settings-section settings-inline-row" style={style}>
       <Heading>目标语言</Heading><select className="language-selector text-language" value={preferences.translationLanguage} disabled={busy}
@@ -36,7 +36,7 @@ export function TextServiceSettings({ service, busy }: { service: TextServiceSta
   return <section className="settings-section text-service-settings">
     <div className="text-section-heading"><h2>AI 文字服务（LLM）</h2><button type="button" className="text-soft-button" disabled={busy} onClick={() => setOpen(true)}>配置模型</button></div>
     <p className="text-service-state"><span className="text-connection" data-connected={service.configured} />{service.configured ? '已配置 · ' + service.model : '尚未配置文字模型'}</p>
-    <p className="text-hint">用于听写文字整理、文字翻译和会议摘要。</p>
+    <p className="text-hint">用于听写整理、文字翻译、选区改稿和会议摘要。</p>
     <p className="text-hint">使用这些功能时发送必要文字；语音识别和声纹匹配仍在本机完成，录音不发送。</p>
     {service.message && <p className="text-error" role="status">{service.message}</p>}
     {open && <TextServiceDialog service={service} busy={busy} onClose={() => setOpen(false)} />}
@@ -67,7 +67,7 @@ function TextServiceDialog({ service, busy, onClose }: { service: TextServiceSta
   return <dialog ref={dialog} className="text-service-dialog" aria-labelledby="text-service-title"
     onCancel={event => { if (saving) event.preventDefault(); else onClose(); }}>
     <header><h2 id="text-service-title">配置文字模型（LLM）</h2><button type="button" aria-label="关闭模型配置" disabled={saving} onClick={onClose}><X size={18} /></button></header>
-    <p className="text-hint">用于整理、翻译和会议摘要，不用于语音识别。支持 Chat Completions 兼容接口。</p>
+    <p className="text-hint">用于整理、翻译、选区改稿和会议摘要，不用于语音识别。支持 Chat Completions 兼容接口。</p>
     <form onSubmit={event => { event.preventDefault(); if (valid && !locked) void save(draft); }}>
       <label>服务地址<input type="url" required disabled={locked} value={draft.baseUrl} placeholder="https://服务地址/v1"
         onChange={event => { setDraft({ ...draft, baseUrl: event.currentTarget.value }); setStatus(null); }} /></label>

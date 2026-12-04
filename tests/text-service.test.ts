@@ -36,6 +36,7 @@ test('configuration stays local and encrypted; only text is sent through the con
   const f = await fixture(t);
   assert.equal(f.service.state().configured, false);
   assert.equal(f.service.prepare('original', 'en'), undefined);
+  assert.equal(f.service.prepare('edit', 'en'), undefined);
   await f.service.save({ baseUrl: f.baseUrl + '/', model: 'local-text', apiKey: 'secret-test-key' });
   assert.equal(f.requests.length, 0);
   const stored = await readFile(f.path, 'utf8');

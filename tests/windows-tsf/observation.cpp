@@ -1,4 +1,5 @@
 #include "../../native/windows-tsf/observation.h"
+#include "../../native/windows-tsf/selection.h"
 #include <wrl/implements.h>
 #include <algorithm>
 #include <iostream>
@@ -74,5 +75,22 @@ int main() {
     require(!speech::readObservation(0, nullptr, caret.Get(), text), "missing insertion range is rejected");
     range->failed = false; range->end = 0;
     require(speech::readObservation(0, range.Get(), caret.Get(), text) && text.empty(), "deleting insertion does not read its neighbours");
-    std::cout << "PASS " << checks << " bounded observation checks (no registration or foreground window)\n";
+    range->document = L"private-before|selected text|private-after";
+    range->start = 15; range->end = 28; caret->start = 15; caret->end = 28;
+    require(speech::selectionText(0, range.Get(), text) && text == L"selected text", "selected text excludes document neighbours");
+    require(speech::originalSelection(0, caret.Get(), range.Get(), L"selected text"), "an unchanged source range can be replaced");
+    require(!speech::originalSelection(0, caret.Get(), range.Get(), L"changed text"), "changed source text cannot be replaced");
+    reads = range->reads; caret->end--;
+    require(!speech::originalSelection(0, caret.Get(), range.Get(), L"selected text") && range->reads == reads, "a different selection is rejected before any read");
+    range->document = std::wstring(speech::selectionChars + 1, L'x'); range->start = 0; range->end = range->document.size();
+    require(!speech::selectionText(0, range.Get(), text), "oversized selected text is rejected");
+    range->end--;
+    require(speech::selectionText(0, range.Get(), text) && text.size() == speech::selectionChars, "exact selected-text limit is supported");
+    range->end = 0;
+    require(!speech::selectionText(0, range.Get(), text), "an insertion point cannot be read as a selected document");
+    range->document = L"text\ufffcimage"; range->end = range->document.size();
+    require(!speech::selectionText(0, range.Get(), text), "embedded objects cannot be silently converted to text");
+    range->document = std::wstring(L"a\0b", 3); range->end = 3;
+    require(!speech::selectionText(0, range.Get(), text), "embedded NUL is rejected");
+    std::cout << "PASS " << checks << " bounded observation and selection checks (no registration or foreground window)\n";
 }
