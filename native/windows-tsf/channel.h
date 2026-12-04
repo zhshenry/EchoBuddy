@@ -11,8 +11,8 @@ inline constexpr CLSID serviceId{0xd49ea415,0xebd5,0x47ba,{0xae,0x3a,0xae,0x59,0
 inline constexpr GUID profileId{0x88a640cb,0xf600,0x45dc,{0x86,0xb8,0x26,0xd9,0xb9,0x0f,0x27,0xcb}};
 inline constexpr UINT wake = WM_APP + 173;
 inline constexpr DWORD maxChars = 32768;
-enum class Operation : DWORD { capture = 1, write };
-enum class Reply : DWORD { unsupported, captured, written, moved, uncertain };
+enum class Operation : DWORD { capture = 1, write, observe };
+enum class Reply : DWORD { unsupported, captured, written, moved, uncertain, observed, waiting };
 struct Request {
     GUID ticket;
     ULONGLONG focus, root, deadline;
@@ -59,7 +59,7 @@ inline bool transfer(HANDLE file, bool send, void* buffer, DWORD size, DWORD& co
 }
 
 // Only the thread that owns the original foreground focus may receive a transcript.
-inline Reply ask(HWND root, HWND focus, REFGUID ticket, Operation operation, const std::wstring& text = {}) {
+inline Reply ask(HWND root, HWND focus, REFGUID ticket, Operation operation, const std::wstring& text = {}, std::wstring* observation = nullptr) {
     DWORD pid{};
     DWORD thread = GetWindowThreadProcessId(focus, &pid);
     if (!thread || GetForegroundWindow() != root || GetAncestor(focus, GA_ROOT) != root) return Reply::moved;
@@ -75,7 +75,7 @@ inline Reply ask(HWND root, HWND focus, REFGUID ticket, Operation operation, con
     Handle pipe(CreateNamedPipeW(pipeName(first, second).c_str(),
         PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-        1, sizeof(Request) + maxChars * sizeof(wchar_t), sizeof(Reply), 0, nullptr));
+        1, sizeof(Request) + maxChars * sizeof(wchar_t), sizeof(Reply) + maxChars * sizeof(wchar_t), 0, nullptr));
     Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     if (!pipe.valid() || !event.valid()) return Reply::unsupported;
     ULONGLONG deadline = GetTickCount64() + 500;
@@ -96,11 +96,18 @@ inline Reply ask(HWND root, HWND focus, REFGUID ticket, Operation operation, con
     if (!text.empty()) memcpy(frame.data()+sizeof(request), text.data(), text.size()*sizeof(wchar_t));
     const Reply unknown = operation == Operation::write ? Reply::uncertain : Reply::unsupported;
     if (!transfer(pipe.value, true, frame.data(), static_cast<DWORD>(frame.size()), count, deadline) || count != frame.size()) return unknown;
-    Reply reply{};
-    if (!transfer(pipe.value, false, &reply, sizeof(reply), count, deadline) || count != sizeof(reply)) return unknown;
+    std::vector<BYTE> answer(sizeof(Reply) + (observation ? maxChars * sizeof(wchar_t) : 0));
+    if (!transfer(pipe.value, false, answer.data(), static_cast<DWORD>(answer.size()), count, deadline) || count < sizeof(Reply)) return unknown;
+    Reply reply{}; memcpy(&reply, answer.data(), sizeof(reply));
+    if (operation == Operation::observe && observation && reply == Reply::observed && (count - sizeof(Reply)) % sizeof(wchar_t) == 0) {
+        observation->assign(reinterpret_cast<const wchar_t*>(answer.data() + sizeof(Reply)), (count - sizeof(Reply)) / sizeof(wchar_t));
+        return reply;
+    }
+    if (count != sizeof(Reply)) return unknown;
     if (reply == Reply::unsupported || reply == Reply::moved ||
         (operation == Operation::capture && reply == Reply::captured) ||
-        (operation == Operation::write && (reply == Reply::written || reply == Reply::uncertain))) return reply;
+        (operation == Operation::write && (reply == Reply::written || reply == Reply::uncertain)) ||
+        (operation == Operation::observe && reply == Reply::waiting)) return reply;
     return unknown;
 }
 }

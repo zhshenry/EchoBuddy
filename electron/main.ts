@@ -29,6 +29,7 @@ import { recordFeedbackEvent } from './feedback-service';
 import { TEXT_MODES, type TextMode, type TranslationLanguage, type TextServiceDraft } from '../shared/text-processing';
 import { TextService } from './text-service';
 import { MeetingSummaries, formatMeetingSummary } from './meeting/summary';
+import { WordLearning } from './word-learning';
 
 const uiUrl = 'echobuddy://app/index.html';
 const settingsUrl = uiUrl + '?view=settings';
@@ -69,6 +70,7 @@ async function start() {
   const icon = join(appPath, 'assets/icon.ico');
   const preferencesPath = join(app.getPath('userData'), 'settings.json');
   const saved = loadPreferences(preferencesPath);
+  let learning: WordLearning | undefined;
   const textService = new TextService(join(app.getPath('userData'), 'text-service.json'), {
     encrypt: value => safeStorage.encryptStringAsync(value),
     decrypt: async value => (await safeStorage.decryptStringAsync(value)).result,
@@ -82,7 +84,7 @@ async function start() {
   function saveHotwords(hotwords: Hotword[]): HotwordChange {
     const previous = saved.hotwords;
     saved.hotwords = hotwords;
-    if (persist()) return { hotwords };
+    if (persist()) { say('hotwords:state', hotwords); learning?.refresh(); return { hotwords }; }
     saved.hotwords = previous;
     return { error: '无法保存热词，请重试。' };
   }
@@ -291,10 +293,12 @@ async function start() {
     canRecord(contents) && permission === 'media' && details.mediaType === 'audio');
 
   const input = new WindowsInput(inputPath);
+  const wordLearning = learning = new WordLearning(join(app.getPath('userData'), 'word-learning.json'), input,
+    () => saved.hotwords, saveHotwords, value => say('learning:state', value));
   const dictation = new Dictation(speech, input, value => {
     overlay.setAttention(!!(value.pending || value.message || meeting.snapshot().message));
     say('dictation:state', value);
-  }, text => clipboard.writeText(text));
+  }, text => clipboard.writeText(text), value => wordLearning.capture(value && { ...value, observable: value.observable && supportsHotwords(saved.languages) }));
   let editing: RecordingMode | null = null;
   const updateEnabled = app.isPackaged && existsSync(join(process.resourcesPath, 'app-update.yml'));
   const updates = new AppUpdates(app.getVersion(), updateEnabled ? autoUpdater : null, value => say('update:state', value),
@@ -332,7 +336,7 @@ async function start() {
     if (!window.isVisible()) window.showInactive();
     if (mode === 'meeting') {
       if (meeting.active) meeting.stop();
-      else meeting.start(saved.meetingSources, saved.languages.length === 1 ? saved.languages[0] : 'auto');
+      else { wordLearning.capture(); meeting.start(saved.meetingSources, saved.languages.length === 1 ? saved.languages[0] : 'auto'); }
       return;
     }
     dictation.toggle(shortcutActive.dictation ? saved.shortcuts.dictation : undefined, saved.writeTiming,
@@ -498,6 +502,13 @@ async function start() {
     return profiles;
   }, 'settings');
   handle('hotwords:list', () => saved.hotwords, 'settings');
+  handle('learning:snapshot', () => wordLearning.snapshot(), 'both');
+  handle('learning:open', (selected?: string) => { wordLearning.open(selected); openSettings('voice'); }, 'both');
+  handle('learning:close', () => wordLearning.close(), 'settings');
+  handle('learning:remember', (sourceId: unknown, value: unknown) => wordLearning.remember(sourceId, value), 'settings');
+  handle('learning:accept', (id: unknown) => wordLearning.accept(id), 'settings');
+  handle('learning:ignore', (id: unknown) => wordLearning.ignore(id), 'settings');
+  handle('learning:undo', (id: unknown) => wordLearning.undo(id), 'settings');
   handle('hotwords:save', (value: unknown, previous?: string): HotwordChange => {
     const word = normalizeHotword(value);
     if (!word) return { error: '请输入包含文字或数字的热词。' };
@@ -514,6 +525,7 @@ async function start() {
   handle('preferences:recording-mode', (mode: RecordingMode) => {
     if (!AVAILABLE_RECORDING_MODES.includes(mode) || meeting.active || dictation.snapshot().phase !== 'idle' || mode === saved.recordingMode) return;
     saved.recordingMode = mode;
+    if (mode === 'meeting') wordLearning.capture();
     updatePreferences();
   }, 'both');
   handle('preferences:meeting-source', (source: MeetingSource) => {
@@ -618,6 +630,7 @@ async function start() {
       return;
     }
     quitting = true;
+    wordLearning.stop(false);
     dictation.cancelProcessing();
     summaries.close();
     timers.forEach(clearTimeout);

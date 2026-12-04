@@ -57,6 +57,12 @@ if (process.argv.includes('--test-tsf')) {
   if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status || 1);
 }
+if (process.argv.includes('--test-observation')) {
+  compile('tsf-observation-test', 'tests/windows-tsf/observation.cpp', ['Ole32.lib', 'Uuid.lib']);
+  const result = spawnSync(join(nativeOut, 'tsf-observation-test.exe'), [], nativeOptions);
+  if (result.error) throw result.error;
+  if (result.status !== 0) process.exit(result.status || 1);
+}
 
 await build({
   absWorkingDir: root,

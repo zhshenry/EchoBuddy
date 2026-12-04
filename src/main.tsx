@@ -7,6 +7,7 @@ import { DEFAULT_SHORTCUTS, type DesktopSnapshot } from '../shared/desktop';
 import { initialMeetingCapture } from '../shared/meeting-contracts';
 import { initialTextService } from '../shared/text-processing';
 import { TextProcessingOptions, TextProcessingResult } from './widget/TextProcessing';
+import { RememberCorrection } from './widget/WordLearning';
 import { RECOGNITION_LANGUAGES } from '../shared/speech-contracts';
 import { BotAvatar } from './avatars/BotAvatar';
 import { useCapture } from './audio/useCapture';
@@ -292,6 +293,7 @@ function App({ dictation, meeting: capture, preferences, update, dock, textServi
           }}>写入当前光标</button>
           <button type="button" disabled={writingPending} onClick={() => void desktop.copyPending()}>复制文字</button>
         </div>}</>}
+        {!meeting && <RememberCorrection busy={busy || writingPending} />}
       </div>
     </PanelTransition>
     {!busy && message && <PanelTransition open={pane !== 'settings' && !capture.message}>

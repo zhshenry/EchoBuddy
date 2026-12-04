@@ -33,6 +33,7 @@
     "electron-builder": "26.15.3",
     "esbuild": "0.28.2",
     "happy-dom": "21.0.4",
+    "pinyin-pro": "3.29.5",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "tsx": "4.23.13",
@@ -44,7 +45,7 @@
     "directories": { "output": "release/build" },
     "artifactName": "EchoBuddy-Setup-${version}-${arch}.${ext}",
     "publish": { "provider": "github", "owner": "zhshenry", "repo": "EchoBuddy" },
-    "files": ["dist/**", "dist-electron/**", "assets/icon.ico", "assets/tray.png", "package.json"],
+    "files": ["dist/**", "dist-electron/**", "assets/icon.ico", "assets/tray.png", "assets/licenses/pinyin-pro.txt", "package.json"],
     "extraResources": [
       { "from": "vendor/speech", "to": "speech" },
       { "from": "dist-native/echo-input.exe", "to": "echo-input.exe" },

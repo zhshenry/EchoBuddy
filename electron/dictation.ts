@@ -6,6 +6,7 @@ import type { CaptureResult, WindowsInput, WriteResult } from './windows-input';
 import { recordFeedbackEvent } from './feedback-service';
 import type { TextResult } from '../shared/text-processing';
 import { textServiceMessage, type DictationProcessor } from './text-service';
+import type { LearningTranscript } from '../shared/word-learning';
 
 type Streaming = { written: string; writes: Promise<void>; failure?: Exclude<WriteResult, 'written'> };
 type Session = { id: string; target: Promise<CaptureResult>; completing: boolean; hotwords: readonly Hotword[]; stopTimer?: NodeJS.Timeout; stream?: Streaming;
@@ -22,6 +23,7 @@ export class Dictation {
     private readonly input: Pick<WindowsInput, 'capture' | 'insert' | 'clear'>,
     private readonly publish: (state: DictationState) => void,
     private readonly writeClipboard: (text: string) => void,
+    private readonly recognized?: (value?: LearningTranscript) => void,
   ) {}
 
   snapshot(): DictationState { return this.state; }
@@ -37,6 +39,7 @@ export class Dictation {
     }
     const id = randomUUID();
     const streaming = timing === 'streaming';
+    this.recognized?.();
     recordFeedbackEvent({ stage: 'dictation:start', status: timing, operationId: id });
     this.session = {
       id, target: this.input.capture(shortcut, streaming).catch(() => 'unavailable' as const), completing: false,
@@ -146,6 +149,7 @@ export class Dictation {
       this.input.clear();
       this.session = undefined;
       if (textResult) textResult.written = !pending && !!text;
+      this.recognized?.(original ? { id, original, observable: !session.stream && !session.processor && !error && !pending && text === original } : undefined);
       this.set({ phase: 'idle', sessionId: null, recordingStartedAt: null, hotwordsActive: false, pending, message, textResult, reveal: this.state.reveal + Number(!!pending || !!textResult) });
     }
   }
@@ -172,6 +176,7 @@ export class Dictation {
 
   clearTranscript(): void {
     if (this.session || this.writing) return;
+    this.recognized?.();
     this.set({ pending: '', message: '', textResult: undefined, clearRevision: this.state.clearRevision + 1 });
   }
 

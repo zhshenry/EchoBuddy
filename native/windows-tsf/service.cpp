@@ -1,4 +1,5 @@
 #include "channel.h"
+#include "observation.h"
 #include <msctf.h>
 #include <initguid.h>
 #include <inputscope.h>
@@ -80,6 +81,7 @@ struct Anchor {
     ComPtr<ITfRange> range;
     LONG start{}, length{};
     bool hasOffsets{};
+    ULONGLONG expires{};
 };
 
 class DictationEdit final : public RuntimeClass<Classic, ITfEditSession> {
@@ -88,6 +90,8 @@ public:
     ComPtr<ITfThreadMgr> manager;
     ComPtr<ITfContext> context;
     Anchor anchor;
+    Anchor observation;
+    std::wstring observedText;
     std::wstring text;
     Reply result = Reply::unsupported;
 
@@ -105,6 +109,19 @@ public:
         if (context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched) != S_OK || fetched != 1) return S_OK;
         ComPtr<ITfRange> caret; caret.Attach(selection.range);
         if (!caret || selection.style.fInterimChar || privateRange(context.Get(), cookie, caret.Get())) return S_OK;
+        if (request.operation == Operation::observe) {
+            if (anchor.context.Get() != context.Get() || !anchor.range || GetTickCount64() >= anchor.expires || privateRange(context.Get(), cookie, anchor.range.Get())) return S_OK;
+            ComPtr<ITfContextComposition> composition;
+            ComPtr<IEnumITfCompositionView> compositions;
+            ComPtr<ITfCompositionView> activeComposition;
+            ULONG count{};
+            if (FAILED(context.As(&composition)) || composition->EnumCompositions(&compositions) != S_OK || !compositions) return S_OK;
+            const HRESULT next = compositions->Next(1, &activeComposition, &count);
+            if (FAILED(next)) return S_OK;
+            if (next == S_OK && count) { result = Reply::waiting; return S_OK; }
+            if (readObservation(cookie, anchor.range.Get(), caret.Get(), observedText)) result = Reply::observed;
+            return S_OK;
+        }
         ComPtr<ITfInsertAtSelection> insert;
         if (FAILED(context.As(&insert))) return S_OK;
         ComPtr<ITfRangeACP> acp;
@@ -131,6 +148,14 @@ public:
         ComPtr<ITfRange> written;
         if (insert->InsertTextAtSelection(cookie, 0, text.data(), static_cast<LONG>(text.size()), &written) == S_OK) {
             result = Reply::written;
+            if (written && text.size() <= observationChars && written->Clone(&observation.range) == S_OK &&
+                observation.range->SetGravity(cookie, TF_GRAVITY_BACKWARD, TF_GRAVITY_FORWARD) == S_OK) {
+                std::wstring verified;
+                if (readObservation(cookie, observation.range.Get(), observation.range.Get(), verified) && verified == text) {
+                    observation.context = context; observation.ticket = request.ticket;
+                    observation.expires = GetTickCount64() + observationLifetime;
+                } else observation = {};
+            } else observation = {};
             if (written && SUCCEEDED(written->Collapse(cookie, TF_ANCHOR_END))) {
                 TF_SELECTION after{written.Get(), {TF_AE_NONE, FALSE}};
                 context->SetSelection(cookie, 1, &after);
@@ -163,6 +188,7 @@ public:
     }
     STDMETHODIMP Deactivate() override {
         anchor_ = {};
+        observed_ = {};
         if (window_) {
             DestroyWindow(window_); window_ = nullptr;
             UnregisterClassW(name_.c_str(), reinterpret_cast<HMODULE>(&__ImageBase));
@@ -174,10 +200,10 @@ private:
     static LRESULT CALLBACK receive(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (msg == WM_NCCREATE)
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams));
-        if (msg == WM_TIMER && w == 1) {
+        if (msg == WM_TIMER && (w == 1 || w == 2)) {
             auto self = reinterpret_cast<SpeechService*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
-            if (self) self->anchor_ = {};
-            KillTimer(hwnd, 1);
+            if (self) { if (w == 1) self->anchor_ = {}; else self->observed_ = {}; }
+            KillTimer(hwnd, static_cast<UINT_PTR>(w));
             return 0;
         }
         if (msg == wake) {
@@ -205,27 +231,45 @@ private:
         Request request{};
         memcpy(&request, frame.data(), sizeof(request));
         if (request.chars > maxChars || bytes != sizeof(request) + request.chars * sizeof(wchar_t) ||
-            (request.operation != Operation::capture && request.operation != Operation::write)) return;
-        Reply reply = run(request, reinterpret_cast<const wchar_t*>(frame.data()+sizeof(request)));
-        transfer(pipe.value, true, &reply, sizeof(reply), bytes, deadline);
+            (request.operation != Operation::capture && request.operation != Operation::write && request.operation != Operation::observe) ||
+            (request.operation == Operation::observe && request.chars)) return;
+        std::wstring observedText;
+        Reply reply = run(request, reinterpret_cast<const wchar_t*>(frame.data()+sizeof(request)), observedText);
+        std::vector<BYTE> answer(sizeof(reply) + (reply == Reply::observed ? observedText.size() * sizeof(wchar_t) : 0));
+        memcpy(answer.data(), &reply, sizeof(reply));
+        if (reply == Reply::observed && !observedText.empty()) memcpy(answer.data() + sizeof(reply), observedText.data(), observedText.size() * sizeof(wchar_t));
+        transfer(pipe.value, true, answer.data(), static_cast<DWORD>(answer.size()), bytes, deadline);
     }
-    Reply run(const Request& request, const wchar_t* text) {
+    Reply run(const Request& request, const wchar_t* text, std::wstring& observedText) {
         const bool capture = request.operation == Operation::capture;
-        if (capture) anchor_ = {};
+        const bool observing = request.operation == Operation::observe;
+        if (capture) { anchor_ = {}; observed_ = {}; }
+        else if (observing) {
+            if (!observed_.range || observed_.ticket != request.ticket || GetTickCount64() >= observed_.expires) { observed_ = {}; return Reply::moved; }
+        }
         else if (!request.chars || !anchor_.range || anchor_.ticket != request.ticket) return Reply::moved;
         auto edit = Make<DictationEdit>();
         if (!edit) return Reply::unsupported;
         edit->request = request; edit->manager = manager_;
-        if (!capture) { edit->anchor = std::move(anchor_); anchor_ = {}; edit->text.assign(text, request.chars); }
+        if (observing) edit->anchor = observed_;
+        else if (!capture) { edit->anchor = std::move(anchor_); anchor_ = {}; edit->text.assign(text, request.chars); }
         ComPtr<ITfDocumentMgr> document;
         if (manager_->GetFocus(&document) != S_OK || !document || document->GetTop(&edit->context) != S_OK || !edit->context)
             return capture ? Reply::unsupported : Reply::moved;
         if (!capture && edit->context.Get() != edit->anchor.context.Get()) return Reply::moved;
         HRESULT outcome = E_FAIL;
-        edit->context->RequestEditSession(client_, edit.Get(), TF_ES_SYNC | TF_ES_READWRITE, &outcome);
+        edit->context->RequestEditSession(client_, edit.Get(), TF_ES_SYNC | (observing ? TF_ES_READ : TF_ES_READWRITE), &outcome);
         if (edit->result == Reply::captured) {
             if (!SetTimer(window_, 1, 300000, nullptr)) return Reply::unsupported;
             anchor_ = std::move(edit->anchor);
+        }
+        if (edit->result == Reply::written) {
+            observed_ = std::move(edit->observation);
+            if (observed_.range && !SetTimer(window_, 2, static_cast<UINT>(observationLifetime), nullptr)) observed_ = {};
+        }
+        if (observing) {
+            observedText = std::move(edit->observedText);
+            if (edit->result != Reply::observed && edit->result != Reply::waiting) observed_ = {};
         }
         return edit->result;
     }
@@ -235,6 +279,7 @@ private:
     std::wstring name_;
     bool busy_{};
     Anchor anchor_;
+    Anchor observed_;
 };
 CoCreatableClass(SpeechService);
 

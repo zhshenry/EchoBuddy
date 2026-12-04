@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { recordFeedbackEvent } from './feedback-service';
+import type { ObservedText } from '../shared/word-learning';
 
 export type WriteResult = 'written' | 'moved' | 'partial' | 'paste-unconfirmed' | 'unavailable';
 export type CaptureResult = 'captured' | 'paste-on-stop' | 'unavailable';
@@ -36,6 +37,17 @@ export class WindowsInput {
     return result;
   }
   clear(): void { if (this.child) void this.ask('clear'); }
+
+  async observe(): Promise<ObservedText> {
+    if (!this.child) return { status: 'stopped' };
+    const value = await this.ask('observe');
+    if (value === 'watching') return { status: 'active' };
+    const hex = value.startsWith('observed ') ? value.slice(9) : null;
+    return hex !== null && hex.length <= 16384 && hex.length % 4 === 0 && /^[\da-f]*$/i.test(hex)
+      ? { status: 'active', text: Buffer.from(hex, 'hex').toString('utf16le') } : { status: 'stopped' };
+  }
+
+  async stopObservation(): Promise<void> { if (this.child) await this.ask('unobserve'); }
 
   close(): void {
     const child = this.child;

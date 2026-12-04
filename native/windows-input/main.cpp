@@ -800,6 +800,13 @@ struct SpeechCapture {
     }
 };
 
+static std::string observationHex(const std::wstring& text) {
+    constexpr char digits[] = "0123456789abcdef";
+    std::string hex; hex.reserve(text.size() * 4);
+    for (wchar_t character : text) for (unsigned shift : {4, 0, 12, 8}) hex += digits[(character >> shift) & 15];
+    return hex;
+}
+
 int main(int argc, char** argv) {
     if (argc == 4 && std::strcmp(argv[2], "--only-target") == 0) {
         permittedTarget = std::strtoul(argv[3], nullptr, 10);
@@ -822,13 +829,16 @@ int main(int argc, char** argv) {
         }
         Target saved;
         SpeechCapture speechCapture;
+        SpeechCapture observation;
         ChatTargetWatch watch;
         bool streaming = false;
         std::string command;
         while (std::getline(std::cin, command)) {
             const char* response = "unavailable";
+            std::string detail;
             const bool beginStreaming = command == "capture-stream" || command.rfind("capture-stream ", 0) == 0;
             if (beginStreaming || command == "capture" || command.rfind("capture ", 0) == 0) {
+                observation = {};
                 watch.stop();
                 speechCapture = {};
                 streaming = beginStreaming;
@@ -852,6 +862,19 @@ int main(int argc, char** argv) {
                     speechCapture.begin(automation.Get(), appPid, initial, watch);
                 if (speechReady) response = "captured-tsf";
                 else if (!captured || (!guarded && !streaming && saved.hasCaret())) watch.stop();
+            } else if (command == "observe") {
+                GUITHREADINFO info{};
+                const auto current = foregroundTarget(appPid, info);
+                response = "stopped";
+                if (observation.ticket != GUID_NULL && current.foreground == observation.target.foreground && current.focus == observation.target.focus) {
+                    std::wstring text;
+                    const auto result = speech::ask(current.foreground, current.focus, observation.ticket, speech::Operation::observe, {}, &text);
+                    if (result == speech::Reply::observed && text.size() <= 4096) { detail = "observed " + observationHex(text); response = detail.c_str(); }
+                    else if (result == speech::Reply::waiting) response = "watching";
+                    else observation = {};
+                } else observation = {};
+            } else if (command == "unobserve") {
+                observation = {}; response = "ok";
             } else if (command == "clear") {
                 watch.stop();
                 speechCapture = {};
@@ -862,6 +885,7 @@ int main(int argc, char** argv) {
                 const auto text = decodeText(command.substr(7));
                 const auto outcome = speechCapture.ticket == GUID_NULL || text.empty() ? speech::Reply::unsupported :
                     speechCapture.write(automation.Get(), appPid, watch, text);
+                observation = outcome == speech::Reply::written ? speechCapture : SpeechCapture{};
                 speechCapture = {};
                 if (outcome == speech::Reply::written) response = "written-tsf";
                 else if (outcome == speech::Reply::uncertain) response = "partial";
@@ -871,6 +895,7 @@ int main(int argc, char** argv) {
                 saved = std::move(next);
                 if (!saved.foreground) watch.stop();
             } else if (command.rfind("current ", 0) == 0) {
+                observation = {};
                 watch.stop();
                 speechCapture = {};
                 response = insertText(automation.Get(), appPid, nullptr, decodeText(command.substr(8)), watch);

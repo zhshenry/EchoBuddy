@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { supportsHotwords, type Hotword, type HotwordChange } from '../../shared/hotwords';
 import type { RecognitionLanguage } from '../../shared/speech-contracts';
+import { WordLearningPanel } from './WordLearning';
 
 type Edit = { original: string; text: string; aliases: string };
 
@@ -15,10 +16,11 @@ export function HotwordSettings({ languages }: { languages: RecognitionLanguage[
   const editInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    let active = true;
-    void desktop.hotwords().then(words => { if (active) setHotwords(words); })
+    let active = true, notified = false;
+    const cancel = desktop.onHotwords(words => { notified = true; setHotwords(words); });
+    void desktop.hotwords().then(words => { if (active && !notified) setHotwords(words); })
       .catch(() => { if (active) setError({ text: '无法读取热词，请重新打开语音设置。', inEditor: false }); });
-    return () => { active = false; };
+    return () => { active = false; cancel(); };
   }, [desktop]);
   useEffect(() => { editInput.current?.focus(); }, [edit?.original]);
 
@@ -70,6 +72,7 @@ export function HotwordSettings({ languages }: { languages: RecognitionLanguage[
       ? '热词保存在本机，下次短听写生效。'
       : '在「识别语言」里只选普通话、英语或这两项，即可使用热词。'}</p>
     {error && !error.inEditor && <p className="hotword-error" role="alert">{error.text}</p>}
+    <WordLearningPanel usable={supportsHotwords(languages)} />
     {hotwords && hotwords.length > 0 && <ul className="hotword-list" aria-label="已保存的热词">
       {hotwords.map(word => <li key={word.text}>
         {edit?.original === word.text ? <form className="hotword-editor" onSubmit={save} onKeyDown={event => {
