@@ -429,7 +429,15 @@ async function start() {
     { label: '退出 EchoBuddy', click: () => { app.quit(); } },
   ]));
   tray.on('double-click', overlay.expand);
-  app.on('second-instance', overlay.expand);
+  app.on('second-instance', () => {
+    const settings = settingsWindow;
+    if (settings?.isMinimized()) {
+      settings.restore();
+      settings.show();
+      return;
+    }
+    overlay.expand();
+  });
   const timers = updateEnabled ? [
     setTimeout(() => void updates.check(), 30000),
     setInterval(() => void updates.check(), 4 * 60 * 60 * 1000),
