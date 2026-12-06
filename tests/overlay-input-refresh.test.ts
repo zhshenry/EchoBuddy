@@ -58,6 +58,28 @@ test('minimize still refreshes once when the window is shown or restored', () =>
   assert.equal(restored.refreshes, 2);
 });
 
+test('an explicit reveal refreshes a visible window once without a minimize event', () => {
+  const win = harness();
+  win.signal('reveal');
+  win.signal('reveal');
+  win.signal('show');
+  assert.equal(win.flush(), 1);
+  assert.equal(win.refreshes, 1);
+  win.signal('reveal');
+  assert.equal(win.flush(), 1);
+  assert.equal(win.refreshes, 2);
+});
+
+test('an explicit reveal while locked waits for unlock', () => {
+  const win = harness();
+  win.signal('lock-screen');
+  win.signal('reveal');
+  assert.equal(win.flush(), 0);
+  win.signal('unlock-screen');
+  assert.equal(win.flush(), 1);
+  assert.equal(win.refreshes, 1);
+});
+
 test('the refresh waits until the window is visible and not minimized', () => {
   let ready = false;
   const win = harness(() => ready);

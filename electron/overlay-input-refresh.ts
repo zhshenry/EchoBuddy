@@ -7,7 +7,7 @@ export const overlaySessionSignals = [
 ] as const;
 
 export type OverlaySessionSignal = typeof overlaySessionSignals[number];
-export type OverlayInputSignal = OverlaySessionSignal | 'minimize' | 'show' | 'restore';
+export type OverlayInputSignal = OverlaySessionSignal | 'minimize' | 'show' | 'restore' | 'reveal';
 
 export type OverlaySessionEvents = {
   on(signal: OverlaySessionSignal, listener: () => void): void;
@@ -23,7 +23,9 @@ export type OverlaySessionEvents = {
  * runs it after suspend. Neither runs while the screen is still locked or the
  * system is still suspended. A display change does not arm a refresh; it only
  * runs one that is already waiting, so an ordinary resolution change does not
- * move the window. The bounds update stays with the caller and is scheduled once.
+ * move the window. An explicit reveal always arms recovery, even if the window
+ * still reports visible. Bounds and stacking recovery stay with the caller
+ * and are scheduled once.
  */
 export function createOverlayInputRefresh(
   refresh: () => void,
@@ -51,6 +53,10 @@ export function createOverlayInputRefresh(
       switch (name) {
         case 'minimize':
           armed = true;
+          return;
+        case 'reveal':
+          armed = true;
+          run();
           return;
         case 'lock-screen':
           locked = true;

@@ -164,6 +164,11 @@ export function createOverlay(
     const bounds = window.getBounds();
     window.setBounds({ ...bounds, width: bounds.width + 1 });
     window.setBounds(bounds);
+    // A topmost flag can survive a lost native stacking order.
+    // Reset it before raising without activating the window.
+    window.setAlwaysOnTop(false);
+    window.setAlwaysOnTop(true, 'pop-up-menu');
+    window.moveTop();
   }
   const inputRefresh = process.platform === 'win32' ? createOverlayInputRefresh(
     refreshAfterRestore,
@@ -176,6 +181,12 @@ export function createOverlay(
     () => !window.isDestroyed() && !window.isMinimized() && window.isVisible(),
   ) : undefined;
   const signalInput = (name: OverlayInputSignal) => inputRefresh?.signal(name);
+  function show() {
+    if (window.isMinimized()) window.restore();
+    if (!window.isVisible()) window.showInactive();
+    if (inputRefresh) signalInput('reveal');
+    else window.moveTop();
+  }
   window.on('hide', pausePointerTracking);
   window.on('minimize', () => {
     signalInput('minimize');
@@ -298,12 +309,12 @@ export function createOverlay(
     screen.off('display-metrics-changed', displayChanged);
   });
   return {
-    window, trackPointer, snapshot, finishDockMotion, dragCompact,
+    window, show, trackPointer, snapshot, finishDockMotion, dragCompact,
     expand() {
       collapseArmed = false;
       outsideSince = undefined;
       setCompact(false);
-      if (!window.isVisible()) window.showInactive();
+      show();
     },
     setPanelOpen(open: boolean) { panelOpen = open; outsideSince = undefined; },
     setAttention(value: boolean) {

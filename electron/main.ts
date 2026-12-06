@@ -338,7 +338,7 @@ async function start() {
     if (requested && active && requested !== active) return;
     const mode = active ?? requested ?? saved.recordingMode;
     closeLanguagePanel();
-    if (!window.isVisible()) window.showInactive();
+    overlay.show();
     if (mode === 'meeting') {
       if (meeting.active) meeting.stop();
       else { wordLearning.capture(); voiceEdit.end(); meeting.start(saved.meetingSources, saved.languages.length === 1 ? saved.languages[0] : 'auto'); }
@@ -643,7 +643,7 @@ async function start() {
     if (id) void dictation.complete(id, '', '浮窗已重新启动，请重试听写。');
     window.webContents.reload();
   });
-  window.once('ready-to-show', () => window.showInactive());
+  window.once('ready-to-show', overlay.show);
   app.on('before-quit', event => {
     if (meeting.active) {
       event.preventDefault();
