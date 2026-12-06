@@ -4,9 +4,46 @@ export const TEXT_MODES = ['original', 'tidy', 'translate', 'edit'] as const;
 export type TextMode = typeof TEXT_MODES[number];
 export type GeneratedTextMode = 'tidy' | 'translate';
 export type TranslationLanguage = 'en' | 'zh';
-export interface TextServiceDraft { baseUrl: string; model: string; apiKey?: string; clearKey?: boolean; }
-export interface TextServiceState { baseUrl: string; model: string; hasKey: boolean; configured: boolean; message: string; }
-export const initialTextService: TextServiceState = { baseUrl: '', model: '', hasKey: false, configured: false, message: '' };
+export const TEXT_PROTOCOLS = ['openai-chat', 'openai-completions', 'anthropic-messages'] as const;
+export type TextProtocol = typeof TEXT_PROTOCOLS[number];
+export const DEFAULT_TEXT_PROTOCOL: TextProtocol = 'openai-chat';
+export const TEXT_PROTOCOL_LABELS: Readonly<Record<TextProtocol, string>> = {
+  'openai-chat': 'OpenAI Chat Completions',
+  'openai-completions': 'OpenAI Completions',
+  'anthropic-messages': 'Anthropic Messages',
+};
+export const MODEL_PAGE_DESCRIPTION = '用于整理、翻译和会议摘要，不用于语音识别。测试连接可能产生费用；录音留在本机。';
+export const MODEL_PROMPT_TITLE = '尚未配置文字模型';
+export const MODEL_PROMPT_BODY = '「整理」和「翻译」需要先配置文字模型。本机原文听写可以继续使用，不依赖大模型。';
+export const MODEL_PROMPT_CONFIGURE = '去配置';
+export const MODEL_PROMPT_ORIGINAL = '改用原文听写';
+export type ModelPromptAction = 'configure' | 'original';
+export interface TextServiceDraft { baseUrl: string; model: string; protocol?: TextProtocol; apiKey?: string; clearKey?: boolean; }
+export interface TextServiceState { baseUrl: string; model: string; protocol: TextProtocol; hasKey: boolean; configured: boolean; message: string; }
+export const initialTextService: TextServiceState = { baseUrl: '', model: '', protocol: DEFAULT_TEXT_PROTOCOL, hasKey: false, configured: false, message: '' };
+
+export function shouldHoldShortDictation(input: {
+  mode: 'dictation' | 'meeting';
+  textMode: TextMode;
+  configured: boolean;
+  phase: 'idle' | 'preparing' | 'recording' | 'finishing';
+  voiceEditActive: boolean;
+}): boolean {
+  return input.mode === 'dictation'
+    && input.phase === 'idle'
+    && !input.voiceEditActive
+    && (input.textMode === 'tidy' || input.textMode === 'translate')
+    && !input.configured;
+}
+
+export function modelPromptResult(action: ModelPromptAction): {
+  openSettings: 'model' | null;
+  textMode: 'original' | null;
+  startDictation: boolean;
+} {
+  if (action === 'configure') return { openSettings: 'model', textMode: null, startDictation: false };
+  return { openSettings: null, textMode: 'original', startDictation: true };
+}
 export interface TextResult {
   mode: GeneratedTextMode;
   status: 'processing' | 'done' | 'failed' | 'cancelled';

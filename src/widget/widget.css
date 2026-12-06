@@ -312,6 +312,20 @@ kbd {
 
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .inline-settings { padding: 12px 17px 5px; max-height: 390px; scrollbar-gutter: stable; }
+.shell .inline-settings {
+  min-width: 0; max-width: 100%; overflow-x: hidden;
+}
+.shell .inline-settings :is(.settings-inline-row, .row) {
+  flex-wrap: wrap; min-width: 0; max-width: 100%;
+}
+.shell .inline-settings .settings-inline-row > :is(h2, h3),
+.shell .inline-settings .update-brand {
+  min-width: 0; max-width: 100%;
+}
+.shell .inline-settings .segmented-options > :is(label, button),
+.shell .inline-settings :is(.update-action, .inline-feedback-button) {
+  max-width: 100%; min-width: 0;
+}
 .inline-settings-heading { margin: 1px 0 5px; }
 .inline-settings-heading > h2 { margin: 0; }
 .settings-inline-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -412,6 +426,12 @@ input.inline-name-control:focus { outline: 2px solid var(--acc-deep); }
 .settings-confirm-dialog .settings-confirm { min-width: 96px; justify-content: center; background: var(--acc-deep); color: white; }
 .settings-confirm-dialog .settings-confirm:hover:enabled { background: color-mix(in srgb, var(--acc-deep) 84%, black); }
 .settings-confirm-dialog button:disabled { opacity: .65; }
+.model-required-dialog {
+  box-sizing: border-box; width: min(336px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
+  overflow-x: hidden; overflow-y: auto; overflow-wrap: anywhere;
+}
+.model-required-dialog .settings-confirm-actions { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.model-required-dialog button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .settings-updates .update { border-top: 0; }
 .update-channel { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
 .update-channel .row { gap: 12px; cursor: pointer; }
@@ -664,8 +684,8 @@ input.voiceprint-name { flex: 0 1 15rem; max-width: 15rem; }
   min-height: var(--control-height); padding: 0 12px; border: 0; border-radius: 7px;
   font-size: var(--control-text-size); line-height: var(--compact-line-height);
 }
-.settings-content .feedback-actions { min-width: 0; max-width: 100%; }
-.settings-content .feedback-actions button { max-width: 100%; white-space: normal; background: #f3f4f4; color: var(--muted); }
+.settings-content .feedback-actions { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.settings-content .feedback-actions button { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; background: #f3f4f4; color: var(--muted); }
 .settings-content .feedback-actions button:hover:not(:disabled) { background: var(--tint); color: var(--acc-deep); }
 .settings-content .feedback-actions button.feedback-primary {
   min-width: min(96px, 100%); background: var(--tint); color: var(--acc-deep); font-weight: var(--semibold);
@@ -691,10 +711,40 @@ input.voiceprint-name { flex: 0 1 15rem; max-width: 15rem; }
 .settings-content .feedback-panel pre.feedback-summary { font-family: inherit; line-height: var(--body-line-height); }
 .settings-content .feedback-panel .feedback-muted { overflow-wrap: anywhere; }
 .settings-content .feedback-history { margin-top: 16px; }
-.settings-content .feedback-history > summary {
-  padding: 12px 0; font-size: var(--section-title-size); font-weight: var(--semibold); line-height: var(--compact-line-height);
+.settings-content .feedback-history-heading {
+  display: flex; align-items: center; justify-content: space-between; flex-direction: row; flex-wrap: wrap;
+  gap: 8px; min-width: 0; max-width: 100%; padding: 8px 0;
 }
-.settings-content .feedback-history > summary::marker { color: var(--muted); }
+.settings-content .feedback-panel button.feedback-history-disclosure {
+  display: inline-flex; flex: 1 1 auto; align-items: center; justify-content: flex-start; gap: 8px;
+  min-width: 0; max-width: 100%; min-height: var(--control-height); padding: 0; border: 0; border-radius: 0;
+  background: transparent; color: var(--ink); font-size: var(--section-title-size); font-weight: var(--semibold);
+  line-height: var(--compact-line-height); text-align: left; white-space: normal; overflow-wrap: anywhere;
+}
+.settings-content .feedback-panel button.feedback-history-disclosure:hover:not(:disabled) { background: transparent; color: var(--ink); }
+.settings-content .feedback-history-caret { color: var(--muted); }
+.settings-content .feedback-history-refresh {
+  flex: 0 1 auto; min-width: 0; max-width: 100%; margin-left: auto; white-space: normal; overflow-wrap: anywhere;
+  background: #f3f4f4; color: var(--muted);
+}
+.settings-content .feedback-history-refresh:hover:not(:disabled) { background: var(--tint); color: var(--acc-deep); }
+.settings-content .feedback-more-menu:not(:popover-open) { display: none; }
+.settings-content .feedback-more-menu {
+  position-anchor: auto; inset: auto; top: anchor(bottom); right: anchor(right); margin: 4px 0;
+  position-try-fallbacks: flip-block, flip-inline; position-visibility: anchors-visible;
+  box-sizing: border-box; width: max-content; min-width: 0; max-width: min(260px, calc(100vw - 24px));
+  padding: 4px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--surface);
+  box-shadow: 0 4px 10px #20232b21;
+}
+.settings-content .feedback-more-menu button {
+  display: block; width: 100%; min-width: 0; max-width: 100%; height: auto; padding: 6px 9px;
+  border: 0; border-radius: 5px; background: transparent; color: var(--ink); text-align: start;
+  white-space: normal; overflow-wrap: anywhere;
+}
+.settings-content .feedback-more-menu button:enabled:is(:hover, :focus-visible) { background: #f0f1f2; }
+.settings-content .feedback-more-menu button:focus-visible { outline-offset: -2px; }
+.settings-content .feedback-more-menu button:disabled { color: var(--muted); }
+.settings-content .feedback-more-separator { height: 1px; margin: 4px 6px; background: var(--line); }
 .settings-content .feedback-history ul { overflow: hidden; min-width: 0; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; }
 .settings-content .feedback-history-row { min-width: 0; max-width: 100%; flex-wrap: wrap; }
 .settings-content .feedback-history li button.feedback-history-open { padding: 9px 10px; border-radius: 0; }
@@ -705,6 +755,15 @@ input.voiceprint-name { flex: 0 1 15rem; max-width: 15rem; }
 .settings-content .feedback-panel .settings-confirm-dialog { max-width: calc(100% - 32px); }
 .settings-content .feedback-panel .settings-confirm-actions { flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .settings-content .feedback-panel .settings-confirm-dialog button { max-width: 100%; white-space: normal; }
+.settings-content .model-settings { min-width: 0; max-width: 100%; }
+.settings-content .model-settings form { min-width: 0; max-width: 100%; }
+.settings-content .model-settings label { min-width: 0; max-width: 100%; }
+.settings-content .model-settings .model-settings-note { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.settings-content .model-settings :is(input, select) { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; }
+.settings-content .model-settings .model-actions { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.settings-content .model-settings .model-actions > div { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.settings-content .model-settings .model-actions button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.settings-content .model-settings .model-key-saved { flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .settings-content .feedback-history li span {
   display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
 }

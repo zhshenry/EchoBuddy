@@ -18,19 +18,19 @@
 .text-error,.text-success{font-size:var(--secondary-text-size);margin:9px 0 0;line-height:1.5;overflow-wrap:anywhere}
 .text-error{color:#9c4338}
 .text-success{color:#416f55}
-.text-service-dialog{width:430px;max-width:calc(100vw - 28px);max-height:calc(100vh - 28px);overflow:auto;box-sizing:border-box;padding:21px;border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--ink);box-shadow:0 10px 40px #20293629}
-.text-service-dialog::backdrop{background:#20293626}
-.text-service-dialog>header{display:flex;justify-content:space-between;align-items:center;gap:12px}
-.text-service-dialog>header h2{font-size:var(--title-size)}
-.text-service-dialog>header button{display:flex;align-items:center;justify-content:center;width:28px;height:28px;border:0;background:transparent;color:var(--muted);border-radius:5px}
-.text-service-dialog form>label{display:flex;flex-direction:column;gap:6px;font-size:var(--control-text-size);font-weight:600;margin:15px 0 0}
-.text-service-dialog input{box-sizing:border-box;width:100%;height:34px;border:1px solid var(--line);border-radius:7px;padding:0 9px;font:inherit;font-weight:400;background:#fafafb;color:var(--ink)}
-.text-service-dialog form>.text-link{margin-top:7px}
-.text-service-dialog footer{display:flex;justify-content:space-between;align-items:center;gap:9px;border-top:1px solid var(--line);margin-top:19px;padding-top:14px}
-.text-service-dialog footer>div{display:flex;gap:8px;margin-left:auto}
-.text-service-dialog footer>div>button{min-height:32px;border:1px solid var(--line);border-radius:7px;padding:6px 11px;background:#f3f4f5;color:var(--ink)}
-.text-service-dialog footer>div>.text-soft-button{background:var(--tint);color:var(--acc-deep);border-color:transparent}
-.text-service-dialog button:disabled{opacity:.5;cursor:default}
+.model-settings{min-width:0;max-width:100%}
+.model-settings-note{margin-top:0;min-width:0;max-width:100%;overflow-wrap:anywhere}
+.model-settings form{min-width:0;max-width:100%}
+.model-settings form>label{display:flex;flex-direction:column;gap:6px;min-width:0;max-width:100%;margin-top:14px;font-size:var(--control-text-size);font-weight:600}
+.model-settings :is(input,select){box-sizing:border-box;width:100%;min-width:0;max-width:100%;height:34px;border:1px solid var(--line);border-radius:7px;padding:0 9px;font:inherit;font-weight:400;background:#fafafb;color:var(--ink)}
+.model-settings form>.text-link{margin-top:7px}
+.model-key-saved{display:flex;align-items:center;flex-wrap:wrap;gap:10px;min-width:0;max-width:100%;min-height:34px;font-weight:400}
+.model-actions{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;min-width:0;max-width:100%;margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
+.model-actions>div{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto;min-width:0;max-width:100%}
+.model-actions button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.model-actions>div>button{min-height:32px;border:1px solid var(--line);border-radius:7px;padding:6px 11px;background:#f3f4f5;color:var(--ink)}
+.model-actions>div>.text-soft-button{background:var(--tint);color:var(--acc-deep);border-color:transparent;font-weight:600}
+.model-settings button:disabled{opacity:.5;cursor:default}
 .text-processing-wait{display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;padding:19px 0 24px;color:var(--muted)}
 .text-processing-wait>svg{color:var(--acc-deep)}
 .text-processing-wait>strong{color:var(--ink);font-size:var(--section-title-size);font-weight:600}

@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, type ClipboardEvent } from 'react';
-import { feedbackCapsuleState, feedbackStatus, feedbackSummary, feedbackMessageParts, type FeedbackAttachment, type FeedbackBridge, type FeedbackCapsuleState, type FeedbackChannel, type FeedbackDelivery, type FeedbackImageUpload, type FeedbackMode, type FeedbackRecord } from '../../shared/feedback';
+import { useEffect, useId, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { feedbackCanRefreshStatus, feedbackCapsuleState, feedbackStatus, feedbackSummary, feedbackMessageParts, type FeedbackAttachment, type FeedbackBridge, type FeedbackCapsuleState, type FeedbackChannel, type FeedbackDelivery, type FeedbackImageUpload, type FeedbackMode, type FeedbackRecord } from '../../shared/feedback';
 import { describeFeedbackImage, feedbackClipboardImages, feedbackImageBytes, feedbackImageRejection, feedbackImageTransportNote, removeFeedbackImage, takeFeedbackImages, type FeedbackImageDraft } from '../../shared/feedback-images';
 
 function detectionClock(value?: string): string {
@@ -120,6 +120,8 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
   const [pendingDelete, setPendingDelete] = useState<string>();
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [delivery, setDelivery] = useState<FeedbackDelivery>();
   const [checking, setChecking] = useState(true);
   const [networkError, setNetworkError] = useState('');
@@ -130,6 +132,8 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
   const previewTitle = useRef<HTMLHeadingElement>(null);
   const deleteDialog = useRef<HTMLDialogElement>(null);
   const deletingRef = useRef(false);
+  const refreshingRef = useRef(false);
+  const moreMenu = useRef<HTMLDivElement>(null);
   const returnFocus = useRef(false);
   const draftsRef = useRef(drafts);
   const adding = useRef(Promise.resolve());
@@ -296,6 +300,58 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
     try { await action(); } catch (cause) { setError(cause instanceof Error ? cause.message : '操作未完成，请重试。'); }
     finally { gate.current = false; setBusy(false); }
   }
+  function closeMore() {
+    const menu = moreMenu.current;
+    if (!menu || typeof menu.hidePopover !== 'function') return;
+    try { menu.hidePopover(); } catch { /* The menu is already closed, or this environment has no popover. */ }
+  }
+  function onMoreKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Tab') { closeMore(); return; }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+    event.preventDefault();
+    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled')];
+    if (!items.length) return;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.key === 'Home' ? 0
+      : event.key === 'End' ? items.length - 1
+        : event.key === 'ArrowDown' ? (current + 1) % items.length
+          : (current <= 0 ? items.length - 1 : current - 1);
+    items[next]?.focus({ preventScroll: true });
+  }
+  async function refreshStatuses() {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
+    setRefreshing(true);
+    setError('');
+    let failed = false;
+    const refreshed = new Map<string, FeedbackRecord>();
+    try {
+      const current = await api.list();
+      if (!alive.current) return;
+      for (const record of current) {
+        if (!feedbackCanRefreshStatus(record)) continue;
+        try { refreshed.set(record.payload.feedbackId, await api.refresh(record.payload.feedbackId)); }
+        catch { failed = true; }
+      }
+      if (!alive.current) return;
+      let next: FeedbackRecord[] | undefined;
+      try { next = await api.list(); } catch { failed = true; }
+      if (!alive.current) return;
+      if (next) setHistory(next);
+      else if (refreshed.size) setHistory(existing => existing?.map(item => refreshed.get(item.payload.feedbackId) ?? item));
+      const openId = previewRef.current?.payload.feedbackId;
+      if (openId && refreshed.has(openId)) {
+        const updated = next?.find(item => item.payload.feedbackId === openId) ?? refreshed.get(openId);
+        if (updated) setPreview(updated);
+      }
+      if (failed) setError('部分反馈状态暂时无法刷新，已保留上次记录。');
+    } catch {
+      if (alive.current) setError('无法刷新反馈状态，请稍后重试。');
+    } finally {
+      refreshingRef.current = false;
+      if (alive.current) setRefreshing(false);
+    }
+  }
   async function update(record: FeedbackRecord) {
     setPreview(record); setHistory(await api.list());
     if (record.status === 'submitted' && !record.error || (record.status === 'pending' && !record.error) || record.handoff?.state === 'sent') {
@@ -380,20 +436,26 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
       {preview.handoff?.error && <p role="alert" className="feedback-error">{preview.handoff.error}</p>}
       <div className="feedback-actions">
         <button type="button" disabled={busy} onClick={() => { setPreview(undefined); requestAnimationFrame(() => input.current?.focus()); }}>返回填写</button>
-        <button type="button" disabled={busy} onClick={() => void act(async () => { await api.copy(preview.payload.feedbackId); setNotice(preview.attachments?.length ? '已复制反馈文字和诊断。图片在反馈包中，尚未发送。' : '已复制反馈内容，尚未发送。'); })}>复制反馈</button>
-        <button type="button" disabled={busy} onClick={() => void act(async () => { if (await api.export(preview.payload.feedbackId)) setNotice(preview.attachments?.length ? '反馈包已保存，内含图片，尚未因此发送。内网可将反馈包交给维护人。' : '反馈包已保存，尚未因此发送。内网可将反馈包交给维护人。'); })}>保存反馈包</button>
-        {(welink || preview.handoff) && <button type="button" disabled={busy} onClick={() => void act(async () => {
-          const result = await api.copyWelink(preview.payload.feedbackId); await update(result.record);
-          setNotice(result.opened ? `摘要已复制，请在 WeLink 中发给 ${delivery?.receiver ?? preview.handoff?.receiver}，并附上下载文件夹中的反馈包。`
-            : `摘要已复制。请手动打开 WeLink 发给 ${delivery?.receiver ?? preview.handoff?.receiver}，并附上反馈包。`);
-        })}>复制摘要并打开 WeLink</button>}
-        <button type="button" disabled={busy || deleting} onClick={() => askDelete(preview.payload.feedbackId)}>删除本条反馈</button>
-        <button type="button" className="feedback-primary" disabled={busy || checking || preview.status === 'failed' || preview.status === 'local' && !handedOff && (!channel || channel === 'unavailable' || welink && !delivery?.cliAvailable)} onClick={() => void act(async () => {
+        <button type="button" className="feedback-more" popoverTarget={`${id}-more`} aria-haspopup="menu" disabled={busy || deleting || refreshing}>更多</button>
+        <button type="button" className="feedback-primary" disabled={busy || refreshing || checking || preview.status === 'failed' || preview.status === 'local' && !handedOff && (!channel || channel === 'unavailable' || welink && !delivery?.cliAvailable)} onClick={() => void act(async () => {
           try { await update(await (uploadImages || pending && !handedOff ? api.send(preview.payload.feedbackId, channel!) : api.refresh(preview.payload.feedbackId))); }
           finally { await checkDelivery(); }
         })}>
           {busy ? '处理中…' : uploadImages ? '补传图片' : handedOff || !pending ? '查询处理状态' : welink ? '确认发送摘要' : preview.status === 'local' ? '确认发送' : '重试发送 / 查询'}
         </button>
+      </div>
+      <div id={`${id}-more`} ref={moreMenu} popover="auto" className="feedback-more-menu" role="menu" aria-label="更多反馈操作"
+        onToggle={event => { if (event.newState === 'open') event.currentTarget.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true }); }}
+        onKeyDown={onMoreKeyDown}>
+        <button type="button" role="menuitem" tabIndex={-1} disabled={busy || refreshing} onClick={() => { closeMore(); void act(async () => { await api.copy(preview.payload.feedbackId); setNotice(preview.attachments?.length ? '已复制反馈文字和诊断。图片在反馈包中，尚未发送。' : '已复制反馈内容，尚未发送。'); }); }}>复制反馈</button>
+        <button type="button" role="menuitem" tabIndex={-1} disabled={busy || refreshing} onClick={() => { closeMore(); void act(async () => { if (await api.export(preview.payload.feedbackId)) setNotice(preview.attachments?.length ? '反馈包已保存，内含图片，尚未因此发送。内网可将反馈包交给维护人。' : '反馈包已保存，尚未因此发送。内网可将反馈包交给维护人。'); }); }}>保存反馈包</button>
+        {(welink || preview.handoff) && <button type="button" role="menuitem" tabIndex={-1} disabled={busy || refreshing} onClick={() => { closeMore(); void act(async () => {
+          const result = await api.copyWelink(preview.payload.feedbackId); await update(result.record);
+          setNotice(result.opened ? `摘要已复制，请在 WeLink 中发给 ${delivery?.receiver ?? preview.handoff?.receiver}，并附上下载文件夹中的反馈包。`
+            : `摘要已复制。请手动打开 WeLink 发给 ${delivery?.receiver ?? preview.handoff?.receiver}，并附上反馈包。`);
+        }); }}>复制摘要并打开 WeLink</button>}
+        <div className="feedback-more-separator" role="separator" />
+        <button type="button" role="menuitem" className="feedback-more-delete" tabIndex={-1} disabled={busy || deleting || refreshing} onClick={() => { closeMore(); askDelete(preview.payload.feedbackId); }}>删除本条反馈</button>
       </div>
     </div>}
     {error && <p role="alert" className="feedback-error">{error}</p>}
@@ -410,7 +472,17 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
         <button type="button" className="settings-confirm" disabled={deleting} onClick={() => void confirmDelete()}>{deleting ? '正在删除…' : '删除'}</button>
       </div>
     </dialog>
-    <details className="feedback-history"><summary>我的反馈{history ? `（${history.length}）` : ''}</summary>
+    <div className="feedback-history">
+      <div className="feedback-history-heading">
+        <button type="button" className="feedback-history-disclosure" aria-expanded={historyOpen} aria-controls={`${id}-history`}
+          onClick={() => setHistoryOpen(open => !open)}>
+          <span className="feedback-history-caret" aria-hidden="true" />
+          <span>我的反馈{history ? `（${history.length}）` : ''}</span>
+        </button>
+        <button type="button" className="feedback-history-refresh" aria-busy={refreshing || undefined} disabled={refreshing}
+          onClick={() => void refreshStatuses()}>{refreshing ? '正在刷新…' : '刷新状态'}</button>
+      </div>
+      <div id={`${id}-history`} hidden={!historyOpen}>
       {history === undefined ? <p role="status">正在读取本机记录…</p> : !history.length ? <p className="feedback-muted">还没有反馈记录。</p> :
         <ul>{history.map(record => {
           const title = record.payload.description.split('\n')[0];
@@ -419,10 +491,11 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
               <button type="button" className="feedback-history-open" disabled={busy || deleting} onClick={() => { setError(''); setNotice(''); setPreview(record); }}>
                 <span>{title}</span><small>{new Date(record.createdAt).toLocaleString('zh-CN')} · {feedbackStatus(record)}</small>
               </button>
-              <button type="button" className="feedback-history-delete" disabled={busy || deleting} onClick={() => askDelete(record.payload.feedbackId)}>删除</button>
+              <button type="button" className="feedback-history-delete" disabled={busy || deleting || refreshing} onClick={() => askDelete(record.payload.feedbackId)}>删除</button>
             </div>
           </li>;
         })}</ul>}
-    </details>
+      </div>
+    </div>
   </section>;
 }
