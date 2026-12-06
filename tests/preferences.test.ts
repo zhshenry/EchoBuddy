@@ -28,6 +28,19 @@ test('prerelease reception defaults off, rejects invalid legacy values, and pers
   assert.equal(loadPreferences(file).allowPrerelease, false);
 });
 
+test('automatic updates default on for existing settings and persist independently of prereleases', t => {
+  const file = testSettings(t);
+  assert.equal(loadPreferences(file).autoUpdate, true);
+  writeFileSync(file, JSON.stringify({ autoUpdate: 'false', allowPrerelease: true }));
+  assert.equal(loadPreferences(file).autoUpdate, true);
+  savePreferences(file, { ...loadPreferences(file), autoUpdate: false });
+  assert.equal(loadPreferences(file).autoUpdate, false);
+  assert.equal(loadPreferences(file).allowPrerelease, true);
+  savePreferences(file, { ...loadPreferences(file), autoUpdate: true, allowPrerelease: false });
+  assert.equal(loadPreferences(file).autoUpdate, true);
+  assert.equal(loadPreferences(file).allowPrerelease, false);
+});
+
 test('legacy settings keep the shortcut, avatar, and overlay position', t => {
   const file = testSettings(t);
   const legacy = { avatar: 'drop:coral', position: { x: 200, y: 100 } };
@@ -35,7 +48,7 @@ test('legacy settings keep the shortcut, avatar, and overlay position', t => {
   assert.deepEqual(loadPreferences(file), {
     ...legacy, shortcuts: { dictation: 'F8', meeting: 'Ctrl+Alt+Shift+R' },
     recordingMode: 'dictation', writeTiming: 'sentence', dockOnEdge: true, languages: [...RECOGNITION_LANGUAGES],
-    meetingSources: ['microphone'], hotwords: [], allowPrerelease: false, textMode: 'original', translationLanguage: 'en',
+    meetingSources: ['microphone'], hotwords: [], allowPrerelease: false, autoUpdate: true, textMode: 'original', translationLanguage: 'en',
   });
 });
 

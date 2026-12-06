@@ -62,6 +62,7 @@ export interface Preferences {
 
 export interface UpdateStatus {
   enabled: boolean;
+  autoUpdate: boolean;
   allowPrerelease: boolean;
   current: string;
   phase: 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error';
@@ -142,6 +143,7 @@ export interface DesktopBridge {
   beginShortcut(mode: RecordingMode): Promise<boolean>;
   finishShortcut(shortcut?: string): Promise<string | null>;
   checkUpdate(): Promise<void>;
+  setAutomaticUpdates(value: boolean): Promise<boolean>;
   setPrereleaseUpdates(value: boolean): Promise<boolean>;
   installUpdate(): Promise<boolean>;
   releases(): Promise<void>;

@@ -101,7 +101,7 @@ function bridge(): DesktopBridge {
     setRecordingMode: async mode => { calls.recordingModes.push(mode); }, toggleMeetingSource: async () => {}, setWriteTiming: async () => {},
     setTextMode: async mode => { calls.textModes.push(mode); }, setTranslationLanguage: async () => {}, setDockOnEdge: async () => {}, toggleLanguage: async () => {},
     setAvatar: async () => true, beginShortcut: async () => false, finishShortcut: async () => null,
-    checkUpdate: async () => {}, setPrereleaseUpdates: async () => false, installUpdate: async () => false, releases: async () => {},
+    checkUpdate: async () => {}, setAutomaticUpdates: async () => false, setPrereleaseUpdates: async () => false, installUpdate: async () => false, releases: async () => {},
     onDictation: () => unsubscribe, onMeetingCapture: () => unsubscribe, onMeetingLibrary: () => unsubscribe, onPreferences: () => unsubscribe,
     onLanguagePanel: () => unsubscribe, onSettingsPage: () => unsubscribe, onSettingsDragRefresh: () => unsubscribe,
     onUpdate: () => unsubscribe, onOverlayDock: () => unsubscribe, onOverlayPointer: () => unsubscribe, onShortcutCancelled: () => unsubscribe,
@@ -139,7 +139,7 @@ function snapshot(patch: {
       recordingMode: patch.recordingMode ?? 'dictation', writeTiming: patch.writeTiming ?? 'sentence', meetingSources: ['microphone'], languages: [...RECOGNITION_LANGUAGES], dockOnEdge: true,
       textMode: patch.textMode ?? 'original', translationLanguage: 'en',
     },
-    update: { current: '0.3.3-rc.3', enabled: false, allowPrerelease: false, phase: 'idle', message: '', progress: 0, version: '' },
+    update: { current: '0.3.3-rc.3', enabled: false, autoUpdate: true, allowPrerelease: false, phase: 'idle', message: '', progress: 0, version: '' },
     dock: patch.dock === undefined ? dock(true) : patch.dock,
     textService: initialTextService,
   };

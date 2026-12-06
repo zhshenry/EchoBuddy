@@ -35,8 +35,9 @@ for (const scenario of [
   { name: 'unsubscribed RC receives formal release', current: '0.3.2-rc.2', stable: '0.3.2', feed: ['0.3.2', '0.3.2-rc.2'], expected: '0.3.2' },
   { name: 'subscribed stable still receives formal release', allow: true, stable: '0.3.3', feed: ['0.3.3', '0.3.2-rc.2'], expected: '0.3.3' },
   { name: 'changed installer bytes cannot reach install', allow: true, feed: ['0.3.2-rc.1', '0.3.1'], expected: '0.3.2-rc.1', corrupt: true },
+  { name: 'manual RC download with automatic updates disabled', automatic: false, allow: true, feed: ['0.3.2-rc.1', '0.3.1'], expected: '0.3.2-rc.1' },
 ]) test(`real NSIS SDK: ${scenario.name}`, { timeout: 15000 }, async t => {
-  const { current = '0.3.0', stable = '0.3.1', allow = false, feed, expected, corrupt = false } = scenario;
+  const { current = '0.3.0', stable = '0.3.1', allow = false, automatic = true, feed, expected, corrupt = false } = scenario;
   const profile = mkdtempSync(join(directory, 'profile-'));
   mkdirSync(join(profile, 'data'));
   const config = join(profile, 'app-update.yml');
@@ -73,7 +74,12 @@ for (const scenario of [
   driver.logger = { info() {}, warn() {}, error() {}, debug() {} };
   driver.on('error', error => errors.push(String(error)));
   driver.doInstall = () => { installations++; assert.equal(sha512(readFileSync(driver.installerPath)), sha512(bytes)); return true; };
-  const updates = new AppUpdates(current, driver, () => {}, () => false, allow);
+  const updates = new AppUpdates(current, driver, () => {}, () => false, allow, automatic);
+  if (!automatic) {
+    await updates.checkAutomatically();
+    assert.equal(received.length, 0);
+    assert.equal(updates.snapshot().autoUpdate, false);
+  }
   await updates.check();
   assert.equal(installations, 0);
   assert.equal(quits, 0);

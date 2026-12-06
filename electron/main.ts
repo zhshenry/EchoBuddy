@@ -308,7 +308,7 @@ async function start() {
   let editing: RecordingMode | null = null;
   const updateEnabled = app.isPackaged && existsSync(join(process.resourcesPath, 'app-update.yml'));
   const updates = new AppUpdates(app.getVersion(), updateEnabled ? autoUpdater : null, value => say('update:state', value),
-    () => editing !== null || speaker.active || meeting.active || dictation.blocksInstall() || voiceEdit.blocksInstall(), saved.allowPrerelease);
+    () => editing !== null || speaker.active || meeting.active || dictation.blocksInstall() || voiceEdit.blocksInstall(), saved.allowPrerelease, saved.autoUpdate);
 
   const shortcutActive: Preferences['shortcutActive'] = { dictation: false, meeting: false };
   let quitting = false;
@@ -644,6 +644,14 @@ async function start() {
   }, 'settings');
   handle('preferences:finish-shortcut', finishShortcut, 'settings');
   handle('update:check', () => updates.check(), 'both');
+  handle('update:automatic', (value: unknown) => {
+    if (typeof value !== 'boolean' || updates.isInstalling()) return false;
+    if (value === saved.autoUpdate) return true;
+    const previous = saved.autoUpdate;
+    saved.autoUpdate = value;
+    if (!persist()) { saved.autoUpdate = previous; return false; }
+    return updates.setAutomaticUpdates(value);
+  }, 'settings');
   handle('update:prerelease', (value: unknown) => {
     if (typeof value !== 'boolean' || updates.isInstalling()) return false;
     if (value === saved.allowPrerelease) return true;
@@ -674,8 +682,8 @@ async function start() {
     overlay.expand();
   });
   const timers = updateEnabled ? [
-    setTimeout(() => void updates.check(), 30000),
-    setInterval(() => void updates.check(), 4 * 60 * 60 * 1000),
+    setTimeout(() => void updates.checkAutomatically(), 30000),
+    setInterval(() => void updates.checkAutomatically(), 4 * 60 * 60 * 1000),
   ] : [];
   timers.forEach(timer => timer.unref());
 

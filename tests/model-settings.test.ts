@@ -32,7 +32,8 @@ window.matchMedia = () => ({ matches: false, media: '', addListener() {}, remove
 
 const pageListeners = new Set<(destination: SettingsDestination) => void>();
 const modelListeners = new Set<() => void>();
-const calls = { settings: [] as SettingsPage[], prompts: [] as ModelPromptAction[], toggles: 0, dismissed: 0, tested: [] as TextServiceDraft[], saved: [] as TextServiceDraft[], modes: [] as string[] };
+const calls = { settings: [] as SettingsPage[], prompts: [] as ModelPromptAction[], toggles: 0, dismissed: 0, tested: [] as TextServiceDraft[], saved: [] as TextServiceDraft[], modes: [] as string[],
+  automatic: [] as boolean[], automaticSaved: true, checks: 0 };
 
 function bridge(): DesktopBridge {
   const unsubscribe = () => {};
@@ -84,7 +85,8 @@ function bridge(): DesktopBridge {
     setRecordingMode: async () => {}, toggleMeetingSource: async () => {}, setWriteTiming: async () => {},
     setTextMode: async mode => { calls.modes.push(mode); }, setTranslationLanguage: async () => {}, setDockOnEdge: async () => {}, toggleLanguage: async () => {},
     setAvatar: async () => true, beginShortcut: async () => false, finishShortcut: async () => null,
-    checkUpdate: async () => {}, setPrereleaseUpdates: async () => false, installUpdate: async () => false, releases: async () => {},
+    checkUpdate: async () => { calls.checks++; }, setAutomaticUpdates: async value => { calls.automatic.push(value); return calls.automaticSaved; },
+    setPrereleaseUpdates: async () => false, installUpdate: async () => false, releases: async () => {},
     onDictation: () => unsubscribe, onMeetingCapture: () => unsubscribe, onMeetingLibrary: () => unsubscribe, onPreferences: () => unsubscribe,
     onLanguagePanel: () => unsubscribe, onSettingsPage: callback => { pageListeners.add(callback); return () => pageListeners.delete(callback); },
     onSettingsDragRefresh: () => unsubscribe, onUpdate: () => unsubscribe, onOverlayDock: () => unsubscribe, onOverlayPointer: () => unsubscribe,
@@ -106,7 +108,7 @@ function snapshot(textMode: DesktopSnapshot['preferences']['textMode'] = 'tidy',
   return {
     dictation: { phase: 'idle', sessionId: null, recordingStartedAt: null, hotwordsActive: false, pending: '', message: '', reveal: 0, clearRevision: 0 },
     meeting: initialMeetingCapture, preferences: preferences(textMode),
-    update: { current: '0.3.3-rc.3', enabled: false, allowPrerelease: false, phase: 'idle', message: '', progress: 0, version: '' },
+    update: { current: '0.3.3-rc.3', enabled: false, autoUpdate: true, allowPrerelease: false, phase: 'idle', message: '', progress: 0, version: '' },
     dock: null, textService: service({ configured, hasKey: configured, model: configured ? 'ready-model' : '', baseUrl: configured ? 'https://models.example/v1' : '' }),
   };
 }
@@ -150,6 +152,43 @@ function rule(selector: string): string {
   assert.ok(body, selector);
   return body;
 }
+
+test('the updates page offers independent automatic and prerelease switches while manual checks remain available', async () => {
+  calls.automatic.length = 0; calls.checks = 0;
+  const value = snapshot('original');
+  value.update = { ...value.update, enabled: true, autoUpdate: false, allowPrerelease: true };
+  const view = await mount(createElement(SettingsWindow, value));
+  try {
+    await click(button('版本更新'));
+    const automatic = document.querySelector<HTMLInputElement>('input[aria-label="自动更新"]')!;
+    const prerelease = document.querySelector<HTMLInputElement>('input[aria-label="接收预发布更新"]')!;
+    assert.ok(automatic && prerelease);
+    assert.equal(automatic.checked, false);
+    assert.equal(prerelease.checked, true);
+    assert.match(document.body.textContent ?? '', /由你确认重启安装。关闭后仍可手动检查和更新/);
+    assert.equal(button('检查更新').disabled, false);
+    await click(button('检查更新'));
+    assert.equal(calls.checks, 1);
+    await click(automatic);
+    assert.deepEqual(calls.automatic, [true]);
+    assert.equal(prerelease.checked, true);
+  } finally { calls.settings.length = 0; await view.unmount(); }
+});
+
+test('a failed automatic update preference save keeps the previous value and shows an error', async () => {
+  calls.automatic.length = 0; calls.automaticSaved = false;
+  const view = await mount(createElement(SettingsWindow, snapshot()));
+  try {
+    await click(button('版本更新'));
+    const automatic = document.querySelector<HTMLInputElement>('input[aria-label="自动更新"]')!;
+    assert.equal(automatic.checked, true);
+    await click(automatic);
+    assert.deepEqual(calls.automatic, [false]);
+    assert.equal(automatic.checked, true);
+    assert.match(document.querySelector('[role="alert"]')?.textContent ?? '', /无法保存更新偏好/);
+    assert.equal(document.querySelector<HTMLInputElement>('input[aria-label="接收预发布更新"]')?.checked, false);
+  } finally { calls.automaticSaved = true; calls.settings.length = 0; await view.unmount(); }
+});
 
 test('short dictation is held only for unconfigured tidy or translate, and the two dialog actions do not both start recording', () => {
   const held = { mode: 'dictation' as const, textMode: 'tidy' as const, configured: false, phase: 'idle' as const, voiceEditActive: false };

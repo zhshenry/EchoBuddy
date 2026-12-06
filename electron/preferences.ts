@@ -7,7 +7,7 @@ import { meetingSources } from '../shared/meeting-contracts';
 import { RECOGNITION_LANGUAGES } from '../shared/speech-contracts';
 import { TEXT_MODES } from '../shared/text-processing';
 
-export type SavedPreferences = Omit<Preferences, 'shortcutActive'> & { allowPrerelease: boolean; hotwords: Hotword[]; position?: { x: number; y: number }; dock?: DockPlacement };
+export type SavedPreferences = Omit<Preferences, 'shortcutActive'> & { allowPrerelease: boolean; autoUpdate: boolean; hotwords: Hotword[]; position?: { x: number; y: number }; dock?: DockPlacement };
 const shortcutModifiers = ['Ctrl', 'Alt', 'Shift', 'Win'];
 
 export function normalizeShortcut(value: unknown): string | undefined {
@@ -22,7 +22,7 @@ export function normalizeShortcut(value: unknown): string | undefined {
 export function loadPreferences(path: string): SavedPreferences {
   const defaults: SavedPreferences = {
     avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, recordingMode: 'dictation', writeTiming: 'sentence', languages: [...RECOGNITION_LANGUAGES],
-    dockOnEdge: true, meetingSources: ['microphone'], hotwords: [], allowPrerelease: false,
+    dockOnEdge: true, meetingSources: ['microphone'], hotwords: [], allowPrerelease: false, autoUpdate: true,
     textMode: 'original', translationLanguage: 'en',
   };
   try {
@@ -48,6 +48,7 @@ export function loadPreferences(path: string): SavedPreferences {
       meetingSources: meetingSources(saved.meetingSources),
       dockOnEdge,
       allowPrerelease: saved.allowPrerelease === true,
+      autoUpdate: saved.autoUpdate !== false,
       languages: languages.length ? languages : defaults.languages,
       hotwords: Array.isArray(saved.hotwords) ? (saved.hotwords as unknown[]).map(normalizeHotword).filter(word => word !== null) : [],
       position: position && Number.isInteger(position.x) && Number.isInteger(position.y) ? position : undefined,

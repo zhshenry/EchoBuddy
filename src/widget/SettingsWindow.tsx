@@ -9,7 +9,7 @@ import { MeetingRecords } from './MeetingRecords';
 import { LanguageSelector, WriteOptions } from './SpeechOptions';
 import { refreshSettingsDragRegion } from './settings-drag-region';
 import { SpeakerSettings } from './SpeakerSettings';
-import { PrereleaseSetting, UpdateSettings } from './UpdateSettings';
+import { AutomaticUpdateSetting, PrereleaseSetting, UpdateSettings } from './UpdateSettings';
 import { FeedbackPanel } from '../views/FeedbackPanel';
 import { ModelSettings, TextProcessingOptions } from './TextProcessing';
 import { useVoiceEdit } from './VoiceEditing';
@@ -172,6 +172,7 @@ export function SettingsWindow({ dictation, meeting, preferences, update, textSe
         {page === 'updates' && <section className="settings-section settings-updates">
           <h2>版本更新</h2>
           <UpdateSettings update={update} blocked={updateBlocked} showReleaseLink />
+          <AutomaticUpdateSetting enabled={update.autoUpdate} />
           <PrereleaseSetting enabled={update.allowPrerelease} />
         </section>}
       </div>}

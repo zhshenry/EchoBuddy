@@ -107,6 +107,7 @@ const bridge: DesktopBridge = {
   beginShortcut: mode => ipcRenderer.invoke('preferences:begin-shortcut', mode),
   finishShortcut: shortcut => ipcRenderer.invoke('preferences:finish-shortcut', shortcut),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
+  setAutomaticUpdates: value => ipcRenderer.invoke('update:automatic', value),
   setPrereleaseUpdates: value => ipcRenderer.invoke('update:prerelease', value),
   installUpdate: () => ipcRenderer.invoke('update:install'),
   releases: () => ipcRenderer.invoke('update:releases'),

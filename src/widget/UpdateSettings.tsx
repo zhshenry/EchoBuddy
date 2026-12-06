@@ -32,6 +32,27 @@ export function UpdateSettings({ update, blocked, showReleaseLink = false }: {
   </section>;
 }
 
+export function AutomaticUpdateSetting({ enabled }: { enabled: boolean }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  async function change(value: boolean) {
+    setSaving(true); setError('');
+    try {
+      if (!await window.echoBuddy.setAutomaticUpdates(value)) setError('无法保存更新偏好，请稍后重试。');
+    } catch { setError('无法保存更新偏好，请稍后重试。'); }
+    finally { setSaving(false); }
+  }
+  return <div className="update-channel">
+    <label className="row">
+      <span className="update-channel-title">自动更新</span>
+      <input type="checkbox" role="switch" checked={enabled} disabled={saving}
+        aria-label="自动更新" aria-describedby="automatic-update-description" onChange={event => void change(event.target.checked)} />
+    </label>
+    <p id="automatic-update-description">自动检查并下载新版本，由你确认重启安装。关闭后仍可手动检查和更新。</p>
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
+
 export function PrereleaseSetting({ enabled }: { enabled: boolean }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');

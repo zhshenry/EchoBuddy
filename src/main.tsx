@@ -29,7 +29,7 @@ const initial: DesktopSnapshot = {
     recordingMode: 'dictation', writeTiming: 'sentence', meetingSources: ['microphone'], languages: [...RECOGNITION_LANGUAGES], dockOnEdge: true,
     textMode: 'original', translationLanguage: 'en',
   },
-  update: { current: '', enabled: false, allowPrerelease: false, phase: 'idle', message: '', progress: 0, version: '' },
+  update: { current: '', enabled: false, autoUpdate: true, allowPrerelease: false, phase: 'idle', message: '', progress: 0, version: '' },
   dock: null,
   textService: initialTextService,
 };
