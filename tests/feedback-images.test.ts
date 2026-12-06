@@ -129,6 +129,7 @@ test('a clipboard bitmap is stored as PNG and chosen files keep their image type
 });
 
 test('the feedback package contains the JSON and image files and history can reopen them', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) });
   const path = directory(t);
   const service = new FeedbackService(path, 'echobuddy', '0.2.8', async () => { throw new Error('package must not send'); });
   const record = service.prepare('请看附图', 'settings-feedback', [{ name: '截图.png', source: 'file', data: png }]);
@@ -142,9 +143,14 @@ test('the feedback package contains the JSON and image files and history can reo
   assert.deepEqual(names.sort(), [`01-截图.png`, `echobuddy-feedback-${id}.json`].sort());
   assert.deepEqual(JSON.parse(readFileSync(join(path, 'unpacked', `echobuddy-feedback-${id}.json`), 'utf8')), JSON.parse(service.payload(id)));
   assert.deepEqual(readFileSync(join(path, 'unpacked', '01-截图.png')), png);
+  t.mock.timers.tick(4000);
   const saved = await service.savePackage(id, join(path, 'downloads'), 'z00545972');
   assert.equal(saved.handoff?.packagePath, join(path, 'downloads', file.name));
-  assert.deepEqual(readFileSync(saved.handoff!.packagePath), file.data);
+  const savedPath = directory(t);
+  const savedNames = unzip(readFileSync(saved.handoff!.packagePath), savedPath);
+  assert.deepEqual(savedNames.sort(), names.sort());
+  assert.deepEqual(JSON.parse(readFileSync(join(savedPath, 'unpacked', `echobuddy-feedback-${id}.json`), 'utf8')), JSON.parse(service.payload(id)));
+  assert.deepEqual(readFileSync(join(savedPath, 'unpacked', '01-截图.png')), png);
   const summary = service.summary(id, 'z00545972');
   assert.match(summary, new RegExp(`图片附件 1 张：01-截图\\.png`));
   assert.match(summary, new RegExp(`echobuddy-feedback-${id}\\.zip`));
