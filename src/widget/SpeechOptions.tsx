@@ -1,7 +1,8 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
 import { CaretDown, Check, X } from '@phosphor-icons/react';
 import { botAvatarChoice, botAvatarColors } from '../../shared/bot-avatar';
-import { AVAILABLE_RECORDING_MODES, RECORDING_MODE_NAMES, SHORT_DICTATION_MAX_SECONDS, type Preferences, type RecordingMode, type WriteTiming } from '../../shared/desktop';
+import { SHORT_DICTATION_MAX_SECONDS, type Preferences, type RecordingMode, type WriteTiming } from '../../shared/desktop';
+import type { TextMode } from '../../shared/text-processing';
 import { MEETING_MAX_SECONDS, MEETING_SOURCES, MEETING_SOURCE_NAMES, type MeetingSource } from '../../shared/meeting-contracts';
 import { RECOGNITION_LANGUAGES, type RecognitionLanguage } from '../../shared/speech-contracts';
 
@@ -10,18 +11,20 @@ const languageNames: Record<RecognitionLanguage, string> = {
 };
 
 const modes = [
-  { id: 'dictation', detail: `最多 ${SHORT_DICTATION_MAX_SECONDS / 60} 分钟，到时自动转写` },
-  { id: 'meeting', detail: `最长可录 ${MEETING_MAX_SECONDS / 3600} 小时，到时自动保存` },
+  { id: 'dictation', label: '听写', detail: `最多 ${SHORT_DICTATION_MAX_SECONDS / 60} 分钟，到时自动转写` },
+  { id: 'meeting', label: '会议', detail: `最长可录 ${MEETING_MAX_SECONDS / 3600} 小时，到时自动保存` },
+  { id: 'edit', label: '改稿', detail: '选中文字后说修改要求，预览确认后替换选区' },
 ] as const;
 
-export function RecordingOptions({ mode, busy }: { mode: RecordingMode; busy: boolean }) {
-  return <fieldset className="segmented-options mode-options recording-mode-options" data-mode={mode} disabled={busy}>
-    <legend className="visually-hidden">录音模式</legend>
+export function RecordingOptions({ mode, textMode, busy }: { mode: RecordingMode; textMode: TextMode; busy: boolean }) {
+  const selected = mode === 'meeting' ? 'meeting' : textMode === 'edit' ? 'edit' : 'dictation';
+  return <fieldset className="segmented-options mode-options recording-mode-options" data-mode={selected} disabled={busy}>
+    <legend className="visually-hidden">语音功能</legend>
     {modes.map(item => <label key={item.id} title={item.detail}>
-      <input className="visually-hidden" type="radio" name="recording-mode" value={item.id} checked={mode === item.id}
-        disabled={!AVAILABLE_RECORDING_MODES.includes(item.id)} aria-description={item.detail}
-        onChange={() => void window.echoBuddy.setRecordingMode(item.id)} />
-      <span>{RECORDING_MODE_NAMES[item.id]}</span>
+      <input className="visually-hidden" type="radio" name="recording-mode" value={item.id} checked={selected === item.id}
+        aria-description={item.detail}
+        onChange={() => { if (item.id === 'edit') void window.echoBuddy.setTextMode('edit'); else void window.echoBuddy.setRecordingMode(item.id); }} />
+      <span>{item.label}</span>
     </label>)}
   </fieldset>;
 }

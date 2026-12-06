@@ -143,7 +143,7 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
   useEffect(() => {
     if (!editMode && reveal && (pending || dictation.textResult)) setPane('transcript');
   }, [reveal, pending, dictation.textResult, editMode]);
-  useEffect(() => { if (editMode && edit.reveal) setPane('transcript'); }, [editMode, edit.reveal]);
+  useEffect(() => { if (editMode && edit.reveal && hasTranscript) setPane('transcript'); }, [editMode, edit.reveal, hasTranscript]);
   useEffect(() => {
     if (dictation.textResult?.status === 'processing') setPane('transcript');
   }, [dictation.textResult?.status]);
@@ -287,22 +287,25 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
             更多设置 <GearSix size={13} aria-hidden="true" />
           </button>
         </div>
-        <section className="settings-section settings-inline-row">
-          <h3>录音模式</h3>
-          <RecordingOptions mode={mode} busy={busy} />
+        <section className="settings-section">
+          <RecordingOptions mode={mode} textMode={preferences.textMode} busy={busy} />
         </section>
-        <section className="settings-section recording-mode-swap recording-mode-details">
-          <div className="settings-inline-row" inert={meeting}>
-            <h3>{editMode ? '替换方式' : '写入时机'}</h3>
-            {editMode ? <span className="edit-confirm-note">预览后确认</span> : <WriteOptions timing={preferences.writeTiming} busy={busy} />}
-          </div>
-          <div className="settings-inline-row" inert={!meeting}>
+        {meeting ? <section className="settings-section">
+          <div className="settings-inline-row">
             <h3>录音来源</h3>
             <MeetingSourceOptions sources={meeting && busy ? capture.sources : preferences.meetingSources} busy={busy} />
           </div>
-        </section>
-        {!meeting && <TextProcessingOptions preferences={preferences} service={textService} busy={busy} compact
-          openService={() => { setPane(null); void desktop.openSettings('model'); }} />}
+          <p className="text-hint">录音保存在会议记录中。</p>
+        </section> : <>
+          <TextProcessingOptions preferences={preferences} service={textService} busy={busy} compact
+            openService={() => { setPane(null); void desktop.openSettings('model'); }} />
+          {preferences.textMode === 'original' && <section className="settings-section">
+            <div className="settings-inline-row">
+              <h3>写入时机</h3><WriteOptions timing={preferences.writeTiming} busy={busy} />
+            </div>
+            <p className="text-hint">按识别原文写入。</p>
+          </section>}
+        </>}
         <UpdateSettings update={update} blocked={updateBlocked} />
       </div>
     </PanelTransition>

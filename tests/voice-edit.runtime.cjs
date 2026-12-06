@@ -57,7 +57,7 @@ const pause=ms=>new Promise(done=>setTimeout(done,ms)),evaluate=(w,code)=>w.webC
 async function until(action){for(let i=0;i<180;i++){const value=await action();if(value)return value;await pause(50);}throw Error('UI wait timed out');}
 function pass(label,condition){assert.ok(condition,label);checks.push(label);console.log('PASS '+label);}
 async function click(w,selector,text){await pause(180);const point=await evaluate(w,`(()=>{const e=[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>${text===undefined?'true':`e.textContent.trim()===${JSON.stringify(text)}`});if(!e||e.disabled||e.closest('[inert]'))throw Error('Unavailable '+${JSON.stringify(text||selector)});e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);for(const type of ['mousePressed','mouseReleased'])await w.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type,button:'left',clickCount:1,...point});await pause(90);}
-async function shot(w,file){await pause(180);fs.writeFileSync(path.join(output,file),(await w.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());}
+async function shot(w,file){await pause(300);fs.writeFileSync(path.join(output,file),(await w.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true})).toPNG());}
 const state=w=>evaluate(w,'window.echoBuddy.edit.snapshot()');
 async function speak(w,text='改得简短一点'){utterance=text;await click(w,'button.power');await until(async()=>(await state(w)).capture.phase==='recording');await click(w,'button.power');await until(async()=>(await state(w)).status==='ready');}
 void(async()=>{let failed=false;try{
@@ -70,10 +70,10 @@ void(async()=>{let failed=false;try{
   for(const w of [overlay,settings]){w.webContents.debugger.attach('1.3');await w.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true});}
   pass('normal original dictation is still the default and no source is read on startup',(await evaluate(overlay,'window.echoBuddy.snapshot()')).preferences.textMode==='original'&&readCount===0);
   await click(overlay,'[aria-label="设置"]');await shot(overlay,'01-edit-mode-entry.png');
-  pass('all four text modes share one unclipped row',await evaluate(overlay,'(()=>{const buttons=[...document.querySelectorAll(".text-mode-options button")];return buttons.length===4&&buttons.every(e=>Math.abs(e.getBoundingClientRect().top-buttons[0].getBoundingClientRect().top)<1&&e.scrollWidth<=e.clientWidth)})()'));
-  await click(overlay,'[aria-label="文字处理"] button','改稿');
+  pass('the three dictation outputs share one unclipped row',await evaluate(overlay,'(()=>{const buttons=[...document.querySelectorAll(".text-mode-options button")];return buttons.length===3&&buttons.every(e=>Math.abs(e.getBoundingClientRect().top-buttons[0].getBoundingClientRect().top)<1&&e.scrollWidth<=e.clientWidth)})()'));
+  await click(overlay,'.recording-mode-options label:has(input[value="edit"])');
   await until(async()=>(await evaluate(overlay,'window.echoBuddy.snapshot()')).preferences.textMode==='edit');
-  pass('edit mode uses the existing dictation shortcut and an explicit preview-confirm policy',await evaluate(overlay,'document.querySelector(".edit-confirm-note")?.textContent==="预览后确认"')&&(await evaluate(overlay,'window.echoBuddy.snapshot()')).preferences.recordingMode==='dictation');
+  pass('edit mode uses the existing dictation shortcut and an explicit preview-confirm policy',await evaluate(overlay,'document.querySelector(".edit-task-hint")?.textContent.includes("预览确认后替换选区")')&&(await evaluate(overlay,'window.echoBuddy.snapshot()')).preferences.recordingMode==='dictation');
   await click(overlay,'button.power');await until(async()=>(await state(overlay)).status==='error');
   pass('unconfigured model prevents reading selected text and sending any model request',readCount===0&&requests.length===0);
   const baseUrl=`http://127.0.0.1:${server.address().port}/v1`;
@@ -126,6 +126,34 @@ void(async()=>{let failed=false;try{
   await evaluate(overlay,'window.echoBuddy.edit.end();window.echoBuddy.setTextMode("original")');
   await until(async()=>(await evaluate(overlay,'window.echoBuddy.snapshot()')).preferences.textMode==='original');
   pass('returning to original mode ends editing and leaves regular dictation available',!(await state(overlay)).original);
+  await overlay.webContents.debugger.sendCommand('Emulation.clearDeviceMetricsOverride');
+  await evaluate(overlay,'window.echoBuddy.setTextMode("edit")');
+  await evaluate(overlay,'window.echoBuddy.setRecordingMode("dictation")');
+  await until(async()=>(await evaluate(overlay,'window.echoBuddy.snapshot()')).preferences.textMode==='original');
+  pass('returning directly from edit to dictation clears the old edit task atomically',(await evaluate(overlay,'window.echoBuddy.snapshot()')).preferences.recordingMode==='dictation');
+  if(!await evaluate(overlay,'document.querySelector("button[aria-label=设置]").getAttribute("aria-expanded")==="true"'))await click(overlay,'button[aria-label="设置"]');
+  await evaluate(overlay,'window.echoBuddy.setWriteTiming("streaming")');
+  await until(()=>evaluate(overlay,'document.querySelector(".write-options button[aria-pressed=true]")?.textContent==="流式输入"'));
+  await shot(overlay,'09-mode-original.png');
+  for(const [mode,file,hint] of [['tidy','10-mode-tidy.png','停录后润色并写入，保留原意。'],['translate','11-mode-translate.png','停录后翻译并写入。']]){
+    await evaluate(overlay,`window.echoBuddy.setTextMode(${JSON.stringify(mode)})`);await evaluate(overlay,'window.echoBuddy.clearMessage()');
+    await until(()=>evaluate(overlay,`document.querySelector('.text-mode-options button[aria-pressed=true]')?.textContent===${JSON.stringify(mode==='tidy'?'润色':'翻译')}`));
+    pass(mode+' only exposes its applicable output controls',await evaluate(overlay,`!document.querySelector('#settings-panel .write-options')&&document.querySelector('#settings-panel').textContent.includes(${JSON.stringify(hint)})`));
+    await shot(overlay,file);
+  }
+  await evaluate(overlay,'window.echoBuddy.setRecordingMode("meeting")');
+  await until(()=>evaluate(overlay,'document.querySelector(".recording-mode-options input[value=meeting]").checked'));
+  await evaluate(overlay,'window.echoBuddy.toggleMeetingSource("system")');
+  pass('meeting only exposes audio sources',await evaluate(overlay,'!!document.querySelector(".meeting-source-options")&&!document.querySelector("#settings-panel .text-mode-options, #settings-panel .write-options")'));
+  await shot(overlay,'12-mode-meeting.png');
+  await evaluate(overlay,'window.echoBuddy.setTextMode("edit")');
+  await until(()=>evaluate(overlay,'document.querySelector(".recording-mode-options input[value=edit]").checked'));
+  pass('edit is a top-level task without dictation output controls',await evaluate(overlay,'!!document.querySelector(".edit-task-hint")&&!document.querySelector("#settings-panel .text-mode-options, #settings-panel .write-options, #settings-panel .meeting-source-options")'));
+  await shot(overlay,'13-mode-edit.png');
+  await evaluate(overlay,'window.echoBuddy.setRecordingMode("meeting")');
+  await evaluate(overlay,'window.echoBuddy.setRecordingMode("dictation")');
+  await until(async()=>(await evaluate(overlay,'window.echoBuddy.snapshot()')).preferences.textMode==='original');
+  pass('returning to dictation after leaving an edit task for a meeting uses original output',(await evaluate(overlay,'window.echoBuddy.snapshot()')).preferences.recordingMode==='dictation');
   pass('no renderer errors and no window became visible',errors.length===0&&windows.every(w=>!w.isVisible()));
   fs.writeFileSync(path.join(output,'report.json'),JSON.stringify({checks,errors,profile,requests:requests.length,readCount,nativeAttempts:attempts.length,simulatedReplacements:writes.length,
     environment:{url:'echobuddy://app/index.html',viewports:['default overlay','330x660 overlay','960x580 settings'],browser:'Browser plugin not available; existing Electron E2E harness'},

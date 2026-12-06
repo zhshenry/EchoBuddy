@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { Window } from 'happy-dom';
 import { initialMeetingCapture, type MeetingCaptureState } from '../shared/meeting-contracts';
-import { DEFAULT_SHORTCUTS, resolveSettingsPage, type DesktopBridge, type DesktopSnapshot, type DictationPhase, type SettingsPage } from '../shared/desktop';
-import { initialTextService } from '../shared/text-processing';
+import { DEFAULT_SHORTCUTS, resolveSettingsPage, type DesktopBridge, type DesktopSnapshot, type DictationPhase, type RecordingMode, type SettingsPage, type WriteTiming } from '../shared/desktop';
+import { initialTextService, type TextMode } from '../shared/text-processing';
 import { RECOGNITION_LANGUAGES } from '../shared/speech-contracts';
 import { initialVoiceEdit, type VoiceEditState } from '../shared/voice-edit';
 import { initialWordLearning } from '../shared/word-learning';
@@ -39,7 +39,8 @@ HTMLElement.prototype.getBoundingClientRect = function () {
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const editListeners = new Set<(state: VoiceEditState) => void>();
-const calls = { expand: 0, toggles: 0, settings: [] as SettingsPage[], panels: [] as boolean[], heights: [] as number[] };
+const calls = { expand: 0, toggles: 0, settings: [] as SettingsPage[], panels: [] as boolean[], heights: [] as number[],
+  recordingModes: [] as RecordingMode[], textModes: [] as TextMode[] };
 
 function resetCalls() {
   calls.expand = 0;
@@ -47,6 +48,8 @@ function resetCalls() {
   calls.settings.length = 0;
   calls.panels.length = 0;
   calls.heights.length = 0;
+  calls.recordingModes.length = 0;
+  calls.textModes.length = 0;
   editListeners.clear();
 }
 
@@ -95,8 +98,8 @@ function bridge(): DesktopBridge {
     hotwords: async () => [], saveHotword: async word => ({ hotwords: [word] }), deleteHotword: async () => ({ hotwords: [] }),
     voiceprints: async () => [], renameVoiceprint: async () => [], beginSpeakerCapture: async () => null, finishSpeakerCapture: async () => ({ type: 'enrollment', samples: 0, saved: false }),
     cancelSpeakerCapture: async () => {}, deleteVoiceprint: async () => [],
-    setRecordingMode: async () => {}, toggleMeetingSource: async () => {}, setWriteTiming: async () => {},
-    setTextMode: async () => {}, setTranslationLanguage: async () => {}, setDockOnEdge: async () => {}, toggleLanguage: async () => {},
+    setRecordingMode: async mode => { calls.recordingModes.push(mode); }, toggleMeetingSource: async () => {}, setWriteTiming: async () => {},
+    setTextMode: async mode => { calls.textModes.push(mode); }, setTranslationLanguage: async () => {}, setDockOnEdge: async () => {}, toggleLanguage: async () => {},
     setAvatar: async () => true, beginShortcut: async () => false, finishShortcut: async () => null,
     checkUpdate: async () => {}, setPrereleaseUpdates: async () => false, installUpdate: async () => false, releases: async () => {},
     onDictation: () => unsubscribe, onMeetingCapture: () => unsubscribe, onMeetingLibrary: () => unsubscribe, onPreferences: () => unsubscribe,
@@ -120,6 +123,8 @@ function snapshot(patch: {
   phase?: DictationPhase;
   meeting?: Partial<MeetingCaptureState>;
   textMode?: DesktopSnapshot['preferences']['textMode'];
+  recordingMode?: RecordingMode;
+  writeTiming?: WriteTiming;
   pending?: string;
   reveal?: number;
 } = {}): DesktopSnapshot {
@@ -131,7 +136,7 @@ function snapshot(patch: {
     meeting: { ...initialMeetingCapture, ...patch.meeting },
     preferences: {
       avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, shortcutActive: { dictation: true, meeting: true },
-      recordingMode: 'dictation', writeTiming: 'sentence', meetingSources: ['microphone'], languages: [...RECOGNITION_LANGUAGES], dockOnEdge: true,
+      recordingMode: patch.recordingMode ?? 'dictation', writeTiming: patch.writeTiming ?? 'sentence', meetingSources: ['microphone'], languages: [...RECOGNITION_LANGUAGES], dockOnEdge: true,
       textMode: patch.textMode ?? 'original', translationLanguage: 'en',
     },
     update: { current: '0.3.3-rc.3', enabled: false, allowPrerelease: false, phase: 'idle', message: '', progress: 0, version: '' },
@@ -215,9 +220,9 @@ test('idle expand from the collapsed bar opens the overlay settings dropdown', a
     const panel = settingsPanel();
     assert.ok(panel);
     assert.equal(panel.closest('.shell') !== null, true);
-    assert.match(panel.textContent ?? '', /录音模式/);
+    assert.match(panel.textContent ?? '', /语音功能/);
     assert.match(panel.textContent ?? '', /写入时机/);
-    assert.match(panel.textContent ?? '', /文字处理/);
+    assert.ok(panel.querySelector('[aria-label="文字处理"]'));
     assert.equal(button('更多设置', panel).textContent?.includes('更多设置'), true);
     const shell = document.querySelector('.shell') as HTMLElement;
     assert.equal(shell.style.getPropertyValue('--panel-room'), '640px');
@@ -392,4 +397,67 @@ test('a narrow expanded overlay keeps the settings dropdown inside the shell wit
   assert.match(rule('.shell'), /overflow:\s*hidden/);
   assert.match(rule('.shell'), /var\(--panel-room/);
   assert.match(css, /body\s*\{[^}]*overflow:\s*hidden/);
+});
+
+test('the approved task selector separates voice editing from the three dictation outputs', async () => {
+  resetCalls();
+  const view = await mount(snapshot({ dock: null }));
+  try {
+    await click(button('设置'));
+    const panel = settingsPanel()!;
+    assert.deepEqual([...panel.querySelectorAll('.recording-mode-options label span')].map(item => item.textContent), ['听写', '会议', '改稿']);
+    assert.deepEqual([...panel.querySelectorAll('.text-mode-options button')].map(item => item.textContent), ['原文', '润色', '翻译']);
+    assert.equal([...panel.querySelectorAll('h3')].some(item => /录音模式|功能模式|文字处理|输出内容/.test(item.textContent ?? '')), false);
+    await click(panel.querySelector('input[value="edit"]')!);
+    assert.deepEqual(calls.textModes, ['edit']);
+    assert.deepEqual(calls.recordingModes, []);
+    await view.render(snapshot({ dock: null, textMode: 'edit' }));
+    assert.equal(panel.querySelector('.text-mode-options'), null);
+    assert.match(panel.textContent ?? '', /选中文字后，说出修改要求/);
+    await click(panel.querySelector('input[value="dictation"]')!);
+    assert.deepEqual(calls.recordingModes, ['dictation']);
+  } finally { await view.unmount(); }
+});
+
+test('each task exposes only its relevant settings and preserves the original writing labels', async () => {
+  const cases = [
+    { textMode: 'original', recordingMode: 'dictation', writing: true, translation: false, sources: false, outputs: true },
+    { textMode: 'tidy', recordingMode: 'dictation', writing: false, translation: false, sources: false, outputs: true },
+    { textMode: 'translate', recordingMode: 'dictation', writing: false, translation: true, sources: false, outputs: true },
+    { textMode: 'edit', recordingMode: 'dictation', writing: false, translation: false, sources: false, outputs: false },
+    { textMode: 'edit', recordingMode: 'meeting', writing: false, translation: false, sources: true, outputs: false },
+  ] as const;
+  for (const item of cases) {
+    resetCalls();
+    const value = snapshot({ dock: null, textMode: item.textMode, recordingMode: item.recordingMode });
+    value.textService = { ...initialTextService, configured: true, model: 'fixture' };
+    const view = await mount(value);
+    try {
+      await click(button('设置'));
+      const panel = settingsPanel()!;
+      assert.equal(panel.textContent?.includes('写入时机'), item.writing, item.textMode);
+      assert.equal(panel.querySelector('.text-language') !== null, item.translation, item.textMode);
+      assert.equal(panel.querySelector('.meeting-source-options') !== null, item.sources, item.recordingMode);
+      assert.equal(panel.querySelector('.text-mode-options') !== null, item.outputs, item.textMode);
+      if (item.writing) {
+        assert.equal(button('流式输入', panel).disabled, false);
+        assert.equal(button('整句写入', panel).disabled, false);
+      }
+      if (item.textMode === 'tidy') assert.match(panel.textContent ?? '', /停录后润色并写入，保留原意/);
+      if (item.translation) assert.match(panel.textContent ?? '', /停录后翻译并写入/);
+      if (item.sources) assert.match(panel.textContent ?? '', /录音保存在会议记录中/);
+    } finally { await view.unmount(); }
+  }
+});
+
+test('selecting an idle edit task ignores a stale reveal from the previous edit', async () => {
+  resetCalls();
+  const view = await mount(snapshot({ dock: null }));
+  try {
+    await click(button('设置'));
+    await act(async () => { editListeners.forEach(listener => listener({ ...initialVoiceEdit, reveal: 7 })); });
+    await view.render(snapshot({ dock: null, textMode: 'edit' }));
+    assertDropdown(true);
+    assert.match(settingsPanel()?.textContent ?? '', /选中文字后，说出修改要求/);
+  } finally { await view.unmount(); }
 });

@@ -235,7 +235,7 @@ test('去配置 opens the AI model page, and the unconfigured prompt offers both
   try {
     await click(button('设置'));
     assert.match(document.body.textContent ?? '', /尚未配置文字模型/);
-    assert.equal(button('整理').getAttribute('aria-pressed'), 'true');
+    assert.equal(button('润色').getAttribute('aria-pressed'), 'true');
     await click(button('翻译'));
     assert.deepEqual(calls.modes, ['translate']);
     assert.equal(calls.toggles, 0);
@@ -281,7 +281,7 @@ test('original dictation does not show the configuration prompt row, and meeting
   const original = await mount(createElement(App, snapshot('original', false)));
   try {
     await click(button('设置'));
-    assert.match(document.body.textContent ?? '', /在本机识别，断网也能听写/);
+    assert.match(document.body.textContent ?? '', /按识别原文写入/);
     assert.equal([...document.querySelectorAll('button')].some(item => item.textContent?.includes('去配置')), false);
     await click(button('开始听写'));
     assert.equal(calls.toggles, 1);

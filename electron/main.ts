@@ -578,9 +578,12 @@ async function start() {
   }, 'settings');
   handle('hotwords:delete', (text: string) => saveHotwords(saved.hotwords.filter(word => word.text !== text)), 'settings');
   handle('preferences:recording-mode', (mode: RecordingMode) => {
-    if (!AVAILABLE_RECORDING_MODES.includes(mode) || meeting.active || voiceEdit.active || dictation.snapshot().phase !== 'idle' || mode === saved.recordingMode) return;
+    if (!AVAILABLE_RECORDING_MODES.includes(mode) || meeting.active || voiceEdit.active || dictation.snapshot().phase !== 'idle') return;
+    const exitEdit = mode === 'dictation' && saved.textMode === 'edit';
+    if (mode === saved.recordingMode && !exitEdit) return;
     saved.recordingMode = mode;
     if (mode === 'meeting') { wordLearning.capture(); voiceEdit.end(); }
+    else if (exitEdit) { voiceEdit.end(); saved.textMode = 'original'; }
     updatePreferences();
   }, 'both');
   handle('preferences:meeting-source', (source: MeetingSource) => {

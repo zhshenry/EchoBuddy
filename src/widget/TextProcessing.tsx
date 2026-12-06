@@ -5,28 +5,34 @@ import { MODEL_PAGE_DESCRIPTION, MODEL_PROMPT_BODY, MODEL_PROMPT_CONFIGURE, MODE
 import './text-processing.css';
 
 const desktop = window.echoBuddy;
-const modeNames: Record<TextMode, string> = { original: '原文', tidy: '整理', translate: '翻译', edit: '改稿' };
+const modeNames: Record<TextMode, string> = { original: '原文', tidy: '润色', translate: '翻译', edit: '改稿' };
 
 export function TextProcessingOptions({ preferences, service, busy, compact = false, style, openService }: {
   preferences: Preferences; service: TextServiceState; busy: boolean; compact?: boolean; style?: CSSProperties; openService?: () => void;
 }) {
   const Heading = compact ? 'h3' : 'h2';
+  const modes: readonly TextMode[] = compact ? ['original', 'tidy', 'translate'] : Object.keys(modeNames) as TextMode[];
+  const configure = <>尚未配置文字模型。<button type="button" className="text-link" onClick={openService}>去配置</button></>;
+  if (compact && preferences.textMode === 'edit') return <section className="settings-section">
+    <p className="text-hint edit-task-hint">选中文字后，说出修改要求。<br />预览确认后替换选区。</p>
+    {!service.configured && <p className="text-hint">{configure}</p>}
+  </section>;
   return <>
     <section className="settings-section text-processing-options" style={style}>
-      <div className="settings-inline-row"><Heading><span className="text-processing-title">文字处理<span className="text-beta">beta</span></span></Heading>
+      <div className="settings-inline-row">{!compact && <Heading><span className="text-processing-title">文字处理<span className="text-beta">beta</span></span></Heading>}
         <div className="segmented-options text-mode-options" role="group" aria-label="文字处理">
-          {(Object.keys(modeNames) as TextMode[]).map(mode => <button type="button" key={mode} disabled={busy}
+          {modes.map(mode => <button type="button" key={mode} disabled={busy}
             aria-pressed={preferences.textMode === mode} onClick={() => void desktop.setTextMode(mode)}>{modeNames[mode]}</button>)}
         </div>
       </div>
-      {compact && <p className="text-hint">{preferences.textMode === 'original' ? '在本机识别，断网也能听写。' : service.configured
-        ? preferences.textMode === 'edit' ? '选中文字后说修改要求，预览并确认后替换。' : '停录后处理文字，再写入原输入位置。' : <>尚未配置文字模型。<button type="button" className="text-link" onClick={openService}>去配置</button></>}</p>}
+      {compact && preferences.textMode === 'tidy' && <p className="text-hint">{service.configured ? '停录后润色并写入，保留原意。' : configure}</p>}
     </section>
-    {preferences.textMode === 'translate' && <section className="settings-section settings-inline-row" style={style}>
-      <Heading>目标语言</Heading><select className="language-selector text-language" value={preferences.translationLanguage} disabled={busy}
+    {preferences.textMode === 'translate' && <section className="settings-section text-translation-options" style={style}>
+      <div className="settings-inline-row"><Heading>目标语言</Heading><select className="language-selector text-language" value={preferences.translationLanguage} disabled={busy}
         aria-label="目标语言" onChange={event => void desktop.setTranslationLanguage(event.currentTarget.value as TranslationLanguage)}>
         <option value="en">英语</option><option value="zh">简体中文</option>
-      </select>
+      </select></div>
+      {compact && <p className="text-hint">{service.configured ? '停录后翻译并写入。' : configure}</p>}
     </section>}
   </>;
 }
