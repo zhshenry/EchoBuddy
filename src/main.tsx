@@ -25,7 +25,7 @@ const initial: DesktopSnapshot = {
   dictation: { phase: 'idle', sessionId: null, recordingStartedAt: null, hotwordsActive: false, pending: '', message: '', reveal: 0, clearRevision: 0 },
   meeting: initialMeetingCapture,
   preferences: {
-    avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, shortcutActive: { dictation: true, meeting: true },
+    avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, shortcutActive: { dictation: true, meeting: true, translate: false, edit: false, overlay: false, original: false, tidy: false },
     recordingMode: 'dictation', writeTiming: 'sentence', meetingSources: ['microphone'], languages: [...RECOGNITION_LANGUAGES], dockOnEdge: true,
     textMode: 'original', translationLanguage: 'en',
   },
@@ -35,7 +35,7 @@ const initial: DesktopSnapshot = {
 };
 const phaseText = { idle: '待机', preparing: '正在打开麦克风', recording: '录音中', finishing: '正在转写' };
 const meetingPhaseText = { idle: '会议录音', preparing: '准备中', recording: '录音中', saving: '保存中' };
-type Pane = 'settings' | 'transcript' | null;
+type Pane = 'settings' | 'transcript' | 'edit' | null;
 
 function PanelTransition({ open, id, children }: { open: boolean; id?: string; children: ReactNode }) {
   return <div className="panel-transition" id={id} inert={!open}>{children}</div>;
@@ -69,11 +69,14 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
   const mode = capture.phase !== 'idle' ? 'meeting' : dictation.phase !== 'idle' || editingBusy ? 'dictation' : preferences.recordingMode;
   const meeting = mode === 'meeting';
   const editMode = !meeting && preferences.textMode === 'edit';
+  const editTranscript = pane === 'edit';
   const audioState = editMode ? edit.capture : dictation;
   const { levels, lines, draft } = useCapture(audioState, editMode ? 'sentence' : preferences.writeTiming);
   const { pending, message, reveal, clearRevision } = dictation;
   const previousClearRevision = useRef(clearRevision);
-  const hasTranscript = editMode ? Boolean(edit.original || edit.message || editingBusy) : Boolean(pending || lines.length || draft || dictation.textResult);
+  const hasTextResult = Boolean(dictation.textResult);
+  const hasEditTranscript = Boolean(edit.original || edit.message || editingBusy);
+  const hasTranscript = editTranscript ? hasEditTranscript : Boolean(pending || lines.length || draft || hasTextResult);
   const phase = meeting ? (capture.phase === 'saving' ? 'finishing' : capture.phase)
     : editMode && editingBusy && audioState.phase === 'idle' ? edit.status === 'selecting' ? 'preparing' : 'finishing' : audioState.phase;
   const recordingStartedAt = meeting ? capture.startedAt : audioState.recordingStartedAt;
@@ -90,6 +93,7 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
   }
   const dockInset = dock?.layout.expanded.y;
   const panelOpen = pane !== null;
+  const transcriptOpen = pane === 'transcript' || pane === 'edit';
   const updateBlocked = busy ? (meeting ? '会议录音保存后可安装' : '本次录音或改稿结束后可安装') : pending ? '请先写入或复制本次转写'
     : edit.original && edit.status !== 'applied' ? '请先结束本次改稿' : '';
   useLayoutEffect(() => {
@@ -141,17 +145,22 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
   useEffect(() => { void desktop.setOverlayPanelOpen(panelOpen); }, [panelOpen]);
   useEffect(() => desktop.onModelRequired(() => setModelRequired(true)), [desktop]);
   useEffect(() => {
-    if (!editMode && reveal && (pending || dictation.textResult)) setPane('transcript');
-  }, [reveal, pending, dictation.textResult, editMode]);
-  useEffect(() => { if (editMode && edit.reveal && hasTranscript) setPane('transcript'); }, [editMode, edit.reveal, hasTranscript]);
+    if (reveal && (pending || hasTextResult)) setPane('transcript');
+  }, [reveal, pending, hasTextResult]);
+  useEffect(() => {
+    if (edit.reveal && hasEditTranscript) setPane('edit');
+    else if (edit.status === 'idle') setPane(previous => previous === 'edit' ? null : previous);
+  }, [edit.reveal, edit.status, hasEditTranscript]);
   useEffect(() => {
     if (dictation.textResult?.status === 'processing') setPane('transcript');
   }, [dictation.textResult?.status]);
   useEffect(() => {
     const cleared = previousClearRevision.current !== clearRevision;
     previousClearRevision.current = clearRevision;
-    if (meeting && !pending && !cleared) setPane(previous => previous === 'transcript' ? null : previous);
-  }, [meeting, pending, clearRevision]);
+    if (meeting && !pending && !cleared && (capture.phase !== 'idle' || !hasTextResult && edit.status !== 'applied')) {
+      setPane(previous => previous === 'transcript' || previous === 'edit' ? null : previous);
+    }
+  }, [meeting, pending, clearRevision, capture.phase, hasTextResult, edit.status]);
   useEffect(() => {
     if (pane === 'transcript' && liveText.current) liveText.current.scrollTop = liveText.current.scrollHeight;
   }, [pane, lines, draft]);
@@ -222,7 +231,10 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
   } as CSSProperties;
   const avatar = <BotAvatar avatar={preferences.avatar} motionId="echobuddy-dictation"
     activity={recording ? 'working' : busy ? 'thinking' : 'idle'} />;
-  const recordTitle = preferences.shortcutActive[mode] ? label + ' · ' + preferences.shortcuts[mode] : label;
+  const action = meeting ? 'meeting' : preferences.textMode;
+  const shortcut = preferences.shortcutActive[action] ? preferences.shortcuts[action]
+    : !meeting && preferences.shortcutActive.dictation ? preferences.shortcuts.dictation : '';
+  const recordTitle = shortcut ? label + ' · ' + shortcut : label;
   const recordButton = (small: boolean) => <button type="button" className="power" disabled={phase === 'finishing'} aria-label={label}
     title={recordTitle} onClick={() => void desktop.toggle()}>
     {canStop || ((small || meeting) && phase === 'finishing') ? <Stop size={small ? 16 : 19} weight="fill" />
@@ -268,10 +280,11 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
           onClick={() => togglePane('settings')}><GearSix size={21} /></button>
         <button type="button" className="tool"
           aria-label={meeting ? '打开会议记录' : '转写气泡'} title={meeting ? '打开会议记录' : '显示或收起转写'}
-          aria-expanded={meeting ? undefined : pane === 'transcript'} aria-controls={meeting ? undefined : 'transcript-panel'}
+          aria-expanded={meeting ? undefined : transcriptOpen} aria-controls={meeting ? undefined : 'transcript-panel'}
           onClick={() => {
             if (meeting) void desktop.openMeeting();
-            else togglePane('transcript');
+            else if (transcriptOpen) setPane(null);
+            else togglePane(editMode ? 'edit' : 'transcript');
           }}><ChatCircleDots size={22} aria-hidden="true" /></button>
       </div>
       {recordButton(false)}
@@ -309,16 +322,16 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
         <UpdateSettings update={update} blocked={updateBlocked} />
       </div>
     </PanelTransition>
-    <PanelTransition id="transcript-panel" open={pane === 'transcript'}>
+    <PanelTransition id="transcript-panel" open={transcriptOpen}>
       <div className="panel transcript">
         <div className="row">
-          <strong>{editMode ? '语音改稿' : '本次转写'}</strong>
-          <button type="button" className="transcript-clear" aria-label={editMode ? '结束本次改稿' : '清空本次转写'}
-            disabled={editMode ? edit.status === 'applying' : busy || writingPending || !hasTranscript} onClick={() => {
-              if (editMode) { void desktop.edit.end(); setPane(null); } else void desktop.clearTranscript();
-            }}>{editMode ? '结束' : '清空'}</button>
+          <strong>{editTranscript ? '语音改稿' : '本次转写'}</strong>
+          <button type="button" className="transcript-clear" aria-label={editTranscript ? '结束本次改稿' : '清空本次转写'}
+            disabled={editTranscript ? edit.status === 'applying' : busy || writingPending || !hasTranscript} onClick={() => {
+              if (editTranscript) { void desktop.edit.end(); setPane(null); } else void desktop.clearTranscript();
+            }}>{editTranscript ? '结束' : '清空'}</button>
         </div>
-        {editMode ? <VoiceEditPanel state={edit} liveInstruction={[...lines, draft].filter(Boolean).join(' ')} configured={textService.configured} /> : dictation.textResult ? <TextProcessingResult result={dictation.textResult} /> : <><div className="words" ref={liveText} role="log" aria-live="polite">
+        {editTranscript ? <VoiceEditPanel state={edit} liveInstruction={[...lines, draft].filter(Boolean).join(' ')} configured={textService.configured} /> : dictation.textResult ? <TextProcessingResult result={dictation.textResult} /> : <><div className="words" ref={liveText} role="log" aria-live="polite">
           {pending ? <p>{pending}</p> : <>{lines.map((line, i) => <p key={i}>{line}</p>)}{draft && <p className="draft">{draft}</p>}</>}
           {!hasTranscript && <p className="empty">{busy ? '等待语音…' : '暂无转写内容'}</p>}
         </div>
@@ -329,10 +342,10 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
           }}>写入当前光标</button>
           <button type="button" disabled={writingPending} onClick={() => void desktop.copyPending()}>复制文字</button>
         </div>}</>}
-        {!meeting && !editMode && <RememberCorrection busy={busy || writingPending} />}
+        {!meeting && !editTranscript && <RememberCorrection busy={busy || writingPending} />}
       </div>
     </PanelTransition>
-    {!busy && !editMode && message && <PanelTransition open={pane !== 'settings' && !capture.message}>
+    {!busy && !editTranscript && message && <PanelTransition open={pane !== 'settings' && !capture.message}>
       <div className="message" role="status">
         <span>{message}</span><button aria-label="收起听写提示" onClick={() => void desktop.clearMessage()}><X size={14} /></button>
       </div>

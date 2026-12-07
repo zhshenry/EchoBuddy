@@ -302,6 +302,14 @@ kbd {
 .release-link { display: flex; align-items: center; gap: 3px; padding: 0; color: #505860; }
 .release-link:hover { text-decoration: underline; }
 .shortcut-error { margin: 3px 0 0; font-size: var(--caption-size); color: var(--acc-deep); }
+.shortcut-intro { margin-top: 5px; }
+.shortcut-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; padding: 11px 0; }
+.shortcut-row + .shortcut-row { border-top: 1px solid var(--line); }
+.shortcut-copy { flex: 1; min-width: min(180px, 100%); }
+.shortcut-row .shortcut-copy h3 { margin: 0; }
+.shortcut-copy .text-hint { margin: 3px 0 0; }
+.shortcut-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; min-width: 0; max-width: 100%; margin-left: auto; }
+.shortcut-clear { flex: none; }
 .message {
   display: flex; align-items: center; gap: 7px; justify-content: space-between;
   padding: 8px 13px 10px 17px; border-top: 1px solid var(--line); background: #faf9f8;

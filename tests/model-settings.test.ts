@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { Window } from 'happy-dom';
 import { initialMeetingCapture, type MeetingLine, type MeetingRecord } from '../shared/meeting-contracts';
-import { DEFAULT_SHORTCUTS, resolveSettingsPage, type DesktopBridge, type DesktopSnapshot, type SettingsDestination, type SettingsPage } from '../shared/desktop';
+import { DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS, SHORTCUT_NAMES, resolveSettingsPage, type DesktopBridge, type DesktopSnapshot, type SettingsDestination, type SettingsPage, type ShortcutAction } from '../shared/desktop';
 import { MODEL_PAGE_DESCRIPTION, MODEL_PROMPT_BODY, MODEL_PROMPT_CONFIGURE, MODEL_PROMPT_ORIGINAL, MODEL_PROMPT_TITLE, initialTextService, modelPromptResult, shouldHoldShortDictation, type ModelPromptAction, type TextServiceDraft, type TextServiceState } from '../shared/text-processing';
 import { initialVoiceEdit } from '../shared/voice-edit';
 import { initialWordLearning } from '../shared/word-learning';
@@ -33,7 +33,8 @@ window.matchMedia = () => ({ matches: false, media: '', addListener() {}, remove
 const pageListeners = new Set<(destination: SettingsDestination) => void>();
 const modelListeners = new Set<() => void>();
 const calls = { settings: [] as SettingsPage[], prompts: [] as ModelPromptAction[], toggles: 0, dismissed: 0, tested: [] as TextServiceDraft[], saved: [] as TextServiceDraft[], modes: [] as string[],
-  automatic: [] as boolean[], automaticSaved: true, checks: 0 };
+  automatic: [] as boolean[], automaticSaved: true, checks: 0,
+  shortcutBegins: [] as ShortcutAction[], shortcutFinishes: [] as (string | undefined)[], shortcutAllowed: false, shortcutError: null as string | null, settingsClosed: 0 };
 
 function bridge(): DesktopBridge {
   const unsubscribe = () => {};
@@ -78,13 +79,14 @@ function bridge(): DesktopBridge {
     dismissModelPrompt: async () => { calls.dismissed += 1; },
     onModelRequired: callback => { modelListeners.add(callback); return () => modelListeners.delete(callback); },
     settingsDestination: async () => ({ page: 'voice' }),
-    minimizeSettings: async () => {}, closeSettings: async () => {},
+    minimizeSettings: async () => {}, closeSettings: async () => { calls.settingsClosed++; },
     hotwords: async () => [], saveHotword: async word => ({ hotwords: [word] }), deleteHotword: async () => ({ hotwords: [] }),
     voiceprints: async () => [], renameVoiceprint: async () => [], beginSpeakerCapture: async () => null, finishSpeakerCapture: async () => ({ type: 'enrollment', samples: 0, saved: false }),
     cancelSpeakerCapture: async () => {}, deleteVoiceprint: async () => [],
     setRecordingMode: async () => {}, toggleMeetingSource: async () => {}, setWriteTiming: async () => {},
     setTextMode: async mode => { calls.modes.push(mode); }, setTranslationLanguage: async () => {}, setDockOnEdge: async () => {}, toggleLanguage: async () => {},
-    setAvatar: async () => true, beginShortcut: async () => false, finishShortcut: async () => null,
+    setAvatar: async () => true, beginShortcut: async action => { calls.shortcutBegins.push(action); return calls.shortcutAllowed; },
+    finishShortcut: async shortcut => { calls.shortcutFinishes.push(shortcut); return calls.shortcutError; },
     checkUpdate: async () => { calls.checks++; }, setAutomaticUpdates: async value => { calls.automatic.push(value); return calls.automaticSaved; },
     setPrereleaseUpdates: async () => false, installUpdate: async () => false, releases: async () => {},
     onDictation: () => unsubscribe, onMeetingCapture: () => unsubscribe, onMeetingLibrary: () => unsubscribe, onPreferences: () => unsubscribe,
@@ -96,7 +98,7 @@ function bridge(): DesktopBridge {
 
 function preferences(textMode: DesktopSnapshot['preferences']['textMode'] = 'tidy'): DesktopSnapshot['preferences'] {
   return {
-    avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, shortcutActive: { dictation: true, meeting: true },
+    avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, shortcutActive: { dictation: true, meeting: true, translate: false, edit: false, overlay: false, original: false, tidy: false },
     recordingMode: 'dictation', writeTiming: 'sentence', meetingSources: ['microphone'], languages: [...RECOGNITION_LANGUAGES], dockOnEdge: true,
     textMode, translationLanguage: 'en',
   };
@@ -153,6 +155,69 @@ function rule(selector: string): string {
   return body;
 }
 
+test('shortcut settings group all seven actions and leave new bindings optional without false conflicts', async () => {
+  const value = snapshot('original');
+  const view = await mount(createElement(SettingsWindow, value));
+  try {
+    await click(button('快捷键'));
+    assert.deepEqual([...document.querySelectorAll('.settings-content h2')].map(item => item.textContent), ['常用操作', '指定任务']);
+    for (const action of SHORTCUT_ACTIONS) assert.equal(button('修改' + SHORTCUT_NAMES[action] + '快捷键').disabled, false);
+    assert.equal([...document.querySelectorAll('.key-button')].filter(item => item.textContent?.includes('未设置')).length, 5);
+    assert.equal(document.querySelectorAll('.shortcut-error').length, 0);
+    assert.equal(document.querySelectorAll('.shortcut-clear').length, 0);
+    assert.match(document.body.textContent ?? '', /仅用于本次任务，结束后恢复原设置/);
+  } finally { await view.unmount(); }
+});
+
+test('task shortcut recording captures the requested action, reports conflicts, and Escape cancels without closing settings', async () => {
+  calls.shortcutAllowed = true; calls.shortcutError = '此快捷键已用于「听写」，请选择其他组合键。';
+  const view = await mount(createElement(SettingsWindow, snapshot('original')));
+  try {
+    await click(button('快捷键'));
+    calls.shortcutBegins.length = 0; calls.shortcutFinishes.length = 0;
+    await click(button('修改翻译听写快捷键'));
+    assert.equal(button('修改翻译听写快捷键').getAttribute('aria-pressed'), 'true');
+    assert.equal(button('修改语音改稿快捷键').disabled, true);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'T', code: 'KeyT', ctrlKey: true, shiftKey: true, bubbles: true })); });
+    await settle();
+    assert.deepEqual(calls.shortcutBegins, ['translate']);
+    assert.deepEqual(calls.shortcutFinishes, ['Ctrl+Shift+T']);
+    assert.match(document.querySelector('.shortcut-error')?.textContent ?? '', /已用于「听写」/);
+    assert.match(button('修改翻译听写快捷键').textContent ?? '', /未设置/);
+
+    calls.shortcutError = null;
+    await click(button('修改语音改稿快捷键'));
+    const closed = calls.settingsClosed;
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })); });
+    await settle();
+    assert.deepEqual(calls.shortcutBegins, ['translate', 'edit']);
+    assert.equal(calls.shortcutFinishes.at(-1), undefined);
+    assert.equal(button('修改语音改稿快捷键').getAttribute('aria-pressed'), 'false');
+    assert.equal(calls.settingsClosed, closed);
+  } finally { calls.shortcutAllowed = false; calls.shortcutError = null; await view.unmount(); }
+});
+
+test('optional shortcuts can be cleared, and recording locks every shortcut editor', async () => {
+  calls.shortcutAllowed = true;
+  const value = snapshot('original');
+  value.preferences.shortcuts.edit = 'F8'; value.preferences.shortcutActive.edit = true;
+  let view = await mount(createElement(SettingsWindow, value));
+  try {
+    await click(button('快捷键'));
+    calls.shortcutBegins.length = 0; calls.shortcutFinishes.length = 0;
+    await click(button('清除语音改稿快捷键'));
+    assert.deepEqual(calls.shortcutBegins, ['edit']);
+    assert.deepEqual(calls.shortcutFinishes, ['']);
+    assert.equal(document.querySelector('[aria-label="清除听写快捷键"]'), null);
+    await view.unmount();
+    value.dictation.phase = 'recording';
+    view = await mount(createElement(SettingsWindow, value));
+    await click(button('快捷键'));
+    for (const action of SHORTCUT_ACTIONS) assert.equal(button('修改' + SHORTCUT_NAMES[action] + '快捷键').disabled, true);
+    assert.equal(button('清除语音改稿快捷键').disabled, true);
+  } finally { calls.shortcutAllowed = false; await view.unmount(); }
+});
+
 test('the updates page offers independent automatic and prerelease switches while manual checks remain available', async () => {
   calls.automatic.length = 0; calls.checks = 0;
   const value = snapshot('original');
@@ -207,13 +272,13 @@ test('short dictation is held only for unconfigured tidy or translate, and the t
   const main = readFileSync(new URL('../electron/main.ts', import.meta.url), 'utf8');
   const toggle = main.slice(main.indexOf('function toggle('), main.indexOf('function finishShortcut'));
   assert.ok(toggle.includes('shouldHoldShortDictation'));
-  assert.ok(toggle.indexOf("mode === 'meeting'") < toggle.indexOf('shouldHoldShortDictation'));
-  assert.ok(toggle.indexOf('shouldHoldShortDictation') < toggle.indexOf('dictation.toggle'));
+  assert.ok(toggle.indexOf("requested === 'meeting' ||") < toggle.indexOf('shouldHoldShortDictation'));
+  assert.ok(toggle.indexOf('shouldHoldShortDictation') < toggle.lastIndexOf('dictation.toggle'));
   const answer = main.slice(main.indexOf('function answerModelPrompt'), main.indexOf("handle('dictation:toggle'"));
   assert.match(answer, /modelPromptResult\(action\)/);
   assert.match(answer, /openSettings\(result\.openSettings\)/);
-  assert.match(answer, /toggle\('dictation'\)/);
-  assert.ok(answer.indexOf('if (result.textMode)') < answer.indexOf("toggle('dictation')"));
+  assert.match(answer, /toggle\(oneOff \? 'original' : 'dictation'\)/);
+  assert.ok(answer.indexOf('if (result.textMode && !oneOff)') < answer.indexOf("toggle(oneOff ? 'original' : 'dictation')"));
 });
 
 test('settings navigation puts AI 模型 after 语音 and moves the model form off the voice page', async () => {

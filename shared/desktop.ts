@@ -22,8 +22,14 @@ export interface DictationState {
 
 export type RecordingMode = 'dictation' | 'meeting';
 export const AVAILABLE_RECORDING_MODES: readonly RecordingMode[] = ['dictation', 'meeting'];
-export const RECORDING_MODE_NAMES: Readonly<Record<RecordingMode, string>> = { dictation: '短听写', meeting: '会议录音' };
-export const DEFAULT_SHORTCUTS: Readonly<Record<RecordingMode, string>> = { dictation: 'Ctrl+Alt+M', meeting: 'Ctrl+Alt+Shift+R' };
+export const SHORTCUT_ACTIONS = ['dictation', 'meeting', 'translate', 'edit', 'overlay', 'original', 'tidy'] as const;
+export type ShortcutAction = typeof SHORTCUT_ACTIONS[number];
+export const SHORTCUT_NAMES: Readonly<Record<ShortcutAction, string>> = {
+  dictation: '听写', meeting: '会议录音', translate: '翻译听写', edit: '语音改稿', overlay: '唤出浮窗', original: '原文听写', tidy: '润色听写',
+};
+export const DEFAULT_SHORTCUTS: Readonly<Record<ShortcutAction, string>> = {
+  dictation: 'Ctrl+Alt+M', meeting: 'Ctrl+Alt+Shift+R', translate: '', edit: '', overlay: '', original: '', tidy: '',
+};
 export type WriteTiming = 'streaming' | 'sentence';
 export const DOCK_SIDES = ['left', 'right', 'top'] as const;
 export type DockSide = typeof DOCK_SIDES[number];
@@ -49,8 +55,8 @@ export function resolveSettingsPage(value: unknown): SettingsPage {
 
 export interface Preferences {
   avatar: string;
-  shortcuts: Record<RecordingMode, string>;
-  shortcutActive: Record<RecordingMode, boolean>;
+  shortcuts: Record<ShortcutAction, string>;
+  shortcutActive: Record<ShortcutAction, boolean>;
   recordingMode: RecordingMode;
   writeTiming: WriteTiming;
   textMode: TextMode;
@@ -140,7 +146,7 @@ export interface DesktopBridge {
   setDockOnEdge(value: boolean): Promise<void>;
   toggleLanguage(language: RecognitionLanguage): Promise<void>;
   setAvatar(avatar: string): Promise<boolean>;
-  beginShortcut(mode: RecordingMode): Promise<boolean>;
+  beginShortcut(action: ShortcutAction): Promise<boolean>;
   finishShortcut(shortcut?: string): Promise<string | null>;
   checkUpdate(): Promise<void>;
   setAutomaticUpdates(value: boolean): Promise<boolean>;

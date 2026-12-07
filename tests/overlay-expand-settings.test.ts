@@ -135,7 +135,7 @@ function snapshot(patch: {
     },
     meeting: { ...initialMeetingCapture, ...patch.meeting },
     preferences: {
-      avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, shortcutActive: { dictation: true, meeting: true },
+      avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, shortcutActive: { dictation: true, meeting: true, translate: false, edit: false, overlay: false, original: false, tidy: false },
       recordingMode: patch.recordingMode ?? 'dictation', writeTiming: patch.writeTiming ?? 'sentence', meetingSources: ['microphone'], languages: [...RECOGNITION_LANGUAGES], dockOnEdge: true,
       textMode: patch.textMode ?? 'original', translationLanguage: 'en',
     },
@@ -459,5 +459,46 @@ test('selecting an idle edit task ignores a stale reveal from the previous edit'
     await view.render(snapshot({ dock: null, textMode: 'edit' }));
     assertDropdown(true);
     assert.match(settingsPanel()?.textContent ?? '', /选中文字后，说出修改要求/);
+  } finally { await view.unmount(); }
+});
+
+test('a completed one-off translation stays reviewable after restoring the selected meeting or edit task', async () => {
+  for (const previous of [
+    { recordingMode: 'meeting', textMode: 'original', microphone: '开始会议录音' },
+    { recordingMode: 'dictation', textMode: 'edit', microphone: '开始语音改稿' },
+  ] as const) {
+    resetCalls();
+    const value = snapshot({ dock: null, textMode: 'translate', reveal: 3 });
+    value.dictation.textResult = { mode: 'translate', status: 'done', original: '测试原文。', text: 'Translated test.', usedOriginal: false, written: true, uncertain: false };
+    const view = await mount(value);
+    try {
+      const restored = { ...value, preferences: { ...value.preferences, recordingMode: previous.recordingMode, textMode: previous.textMode } };
+      await view.render(restored);
+      assert.equal(document.getElementById('transcript-panel')?.hasAttribute('inert'), false);
+      assert.equal(document.querySelector('.text-result-body')?.textContent, 'Translated test.');
+      assert.equal(button(previous.microphone).disabled, false);
+      await view.render({ ...restored, meeting: { ...initialMeetingCapture, phase: 'recording', startedAt: Date.now() } });
+      assert.equal(document.getElementById('transcript-panel')?.hasAttribute('inert'), true);
+    } finally { await view.unmount(); }
+  }
+});
+
+test('an applied edit remains visible for copying while the microphone restores its previous task', async () => {
+  resetCalls();
+  const value = snapshot({ dock: null, textMode: 'edit' });
+  const view = await mount(value);
+  const result = { ...initialVoiceEdit, status: 'ready' as const, original: '测试原文。', result: '修改后的正文。', canReplace: true, reveal: 2 };
+  try {
+    await act(async () => { editListeners.forEach(listener => listener(result)); });
+    await settle();
+    await act(async () => { editListeners.forEach(listener => listener({ ...result, status: 'applied', canReplace: false, message: '已替换原选区。', reveal: 3 })); });
+    await view.render({ ...value, preferences: { ...value.preferences, recordingMode: 'meeting', textMode: 'original' } });
+    assert.equal(document.getElementById('transcript-panel')?.hasAttribute('inert'), false);
+    assert.equal(document.querySelector('.voice-edit .edit-text')?.textContent, '修改后的正文。');
+    assert.equal(button('复制结果').disabled, false);
+    assert.equal(button('开始会议录音').disabled, false);
+    assert.equal(document.querySelector('.voice-edit .edit-message')?.textContent, '已替换原选区。');
+    await click(button('结束本次改稿'));
+    assert.equal(document.getElementById('transcript-panel')?.hasAttribute('inert'), true);
   } finally { await view.unmount(); }
 });

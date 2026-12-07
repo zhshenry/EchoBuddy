@@ -24,6 +24,7 @@ export function modelEndpoint(baseUrl: string, protocol: TextProtocol): string {
   const suffix = protocol === 'openai-chat' ? '/chat/completions' : protocol === 'openai-completions' ? '/completions' : '/messages';
   let pathname = '';
   try { pathname = new URL(trimmed).pathname.replace(/\/+$/, ''); } catch { pathname = ''; }
+  if (protocol === 'anthropic-messages' && (!pathname || pathname.endsWith('/anthropic'))) return trimmed + '/v1/messages';
   const present = protocol === 'openai-completions'
     ? pathname.endsWith('/completions') && !pathname.endsWith('/chat/completions')
     : pathname.endsWith(suffix);
@@ -202,6 +203,12 @@ export class TextService {
 }
 
 function readModelText(protocol: TextProtocol, data: any): string {
+  const rawCode = data?.error?.code ?? data?.code;
+  const code = typeof rawCode === 'number' || typeof rawCode === 'string' ? String(rawCode) : '';
+  const numericCode = /^\d{1,12}$/.test(code) ? code : '';
+  if (data?.type === 'error' || data?.error || numericCode && ![0, 200].includes(Number(numericCode))) {
+    throw new TextServiceError('AI_PROVIDER', '文字模型服务返回错误' + (numericCode ? `（错误码${numericCode}）` : '') + '，请检查服务地址、接口协议和模型名称。');
+  }
   if (protocol === 'anthropic-messages') {
     if (data?.stop_reason === 'max_tokens') throw new TextServiceError('AI_TRUNCATED', '模型返回内容不完整，请重试或更换模型。');
     const blocks = Array.isArray(data?.content) ? data.content : [];

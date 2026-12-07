@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isBotAvatar } from '../shared/bot-avatar';
-import { AVAILABLE_RECORDING_MODES, DEFAULT_SHORTCUTS, DOCK_SIDES, type DockPlacement, type Preferences } from '../shared/desktop';
+import { AVAILABLE_RECORDING_MODES, DEFAULT_SHORTCUTS, DOCK_SIDES, SHORTCUT_ACTIONS, type DockPlacement, type Preferences } from '../shared/desktop';
 import { normalizeHotword, type Hotword } from '../shared/hotwords';
 import { meetingSources } from '../shared/meeting-contracts';
 import { RECOGNITION_LANGUAGES } from '../shared/speech-contracts';
@@ -35,12 +35,16 @@ export function loadPreferences(path: string): SavedPreferences {
     const dictationShortcut = normalizeShortcut(saved.shortcuts?.dictation) ?? normalizeShortcut(saved.shortcut) ?? DEFAULT_SHORTCUTS.dictation;
     const meetingShortcut = normalizeShortcut(saved.shortcuts?.meeting);
     const defaultMeeting = dictationShortcut === DEFAULT_SHORTCUTS.meeting ? 'Ctrl+Alt+Shift+M' : DEFAULT_SHORTCUTS.meeting;
+    const shortcuts = { ...DEFAULT_SHORTCUTS, dictation: dictationShortcut,
+      meeting: meetingShortcut && meetingShortcut !== dictationShortcut ? meetingShortcut : defaultMeeting };
+    for (const action of SHORTCUT_ACTIONS) {
+      if (AVAILABLE_RECORDING_MODES.some(mode => mode === action)) continue;
+      const shortcut = normalizeShortcut(saved.shortcuts?.[action]);
+      if (shortcut && !Object.values(shortcuts).includes(shortcut)) shortcuts[action] = shortcut;
+    }
     return {
       avatar: isBotAvatar(saved.avatar) ? saved.avatar : defaults.avatar,
-      shortcuts: {
-        dictation: dictationShortcut,
-        meeting: meetingShortcut && meetingShortcut !== dictationShortcut ? meetingShortcut : defaultMeeting,
-      },
+      shortcuts,
       recordingMode: AVAILABLE_RECORDING_MODES.includes(saved.recordingMode) ? saved.recordingMode : defaults.recordingMode,
       writeTiming: saved.writeTiming === 'streaming' ? saved.writeTiming : defaults.writeTiming,
       textMode: saved.writeTiming !== 'streaming' && TEXT_MODES.includes(saved.textMode) ? saved.textMode : defaults.textMode,

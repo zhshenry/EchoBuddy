@@ -6,7 +6,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { autoUpdater } from 'electron-updater';
 import { isBotAvatar } from '../shared/bot-avatar';
-import { AVAILABLE_RECORDING_MODES, resolveSettingsPage, type LanguagePanelAnchor, type Preferences, type RecordingMode, type SettingsDestination, type SettingsPage, type WriteTiming } from '../shared/desktop';
+import { AVAILABLE_RECORDING_MODES, SHORTCUT_ACTIONS, SHORTCUT_NAMES, resolveSettingsPage, type LanguagePanelAnchor, type Preferences, type RecordingMode, type SettingsDestination, type SettingsPage, type ShortcutAction, type WriteTiming } from '../shared/desktop';
 import { hotwordKey, normalizeHotword, supportsHotwords, type Hotword, type HotwordChange } from '../shared/hotwords';
 import { MEETING_SOURCES, type MeetingLibrary, type MeetingSource, type MeetingSpeaker } from '../shared/meeting-contracts';
 import type { SpeakerCapture, VoiceprintEnrollment, VoiceprintId } from '../shared/speaker-contracts';
@@ -271,6 +271,7 @@ async function start() {
     return loadingMeetings;
   }
   let modelPrompt = false;
+  let task: { textMode: TextMode; writeTiming: WriteTiming } | undefined;
   const meeting = new MeetingRecording(
     app.isPackaged ? join(process.resourcesPath, 'echo-meeting.exe') : join(appPath, 'dist-native/echo-meeting.exe'),
     meetingStore, prepareMeetings,
@@ -298,58 +299,83 @@ async function start() {
   const wordLearning = learning = new WordLearning(join(app.getPath('userData'), 'word-learning.json'), input,
     () => saved.hotwords, saveHotwords, value => say('learning:state', value));
   const dictation = new Dictation(speech, input, value => {
+    if (value.phase === 'idle' && !modelPrompt && task?.textMode !== 'edit') clearTask();
     overlay.setAttention(modelPrompt || !!(value.pending || value.message || meeting.snapshot().message));
     say('dictation:state', value);
   }, text => clipboard.writeText(text), value => wordLearning.capture(value && { ...value, observable: value.observable && supportsHotwords(saved.languages) }));
   const voiceEdit = new VoiceEdit(speech, input, () => textService.snapshot(), value => {
+    const applied = task?.textMode === 'edit' && value.status === 'applied';
+    if (task?.textMode === 'edit' && (value.status === 'idle' || applied)) clearTask();
     overlay.setAttention(modelPrompt || value.status !== 'idle' || !!(dictation.snapshot().pending || dictation.snapshot().message || meeting.snapshot().message));
     say('edit:state', value);
   }, text => clipboard.writeText(text));
-  let editing: RecordingMode | null = null;
+  let editing: ShortcutAction | null = null;
   const updateEnabled = app.isPackaged && existsSync(join(process.resourcesPath, 'app-update.yml'));
   const updates = new AppUpdates(app.getVersion(), updateEnabled ? autoUpdater : null, value => say('update:state', value),
     () => editing !== null || speaker.active || meeting.active || dictation.blocksInstall() || voiceEdit.blocksInstall(), saved.allowPrerelease, saved.autoUpdate);
 
-  const shortcutActive: Preferences['shortcutActive'] = { dictation: false, meeting: false };
+  const shortcutActive = Object.fromEntries(SHORTCUT_ACTIONS.map(action => [action, false])) as Preferences['shortcutActive'];
   let quitting = false;
   const prefs = (): Preferences => ({
     avatar: saved.avatar, shortcuts: saved.shortcuts, shortcutActive,
-    recordingMode: saved.recordingMode, writeTiming: saved.writeTiming, meetingSources: saved.meetingSources,
-    textMode: saved.textMode, translationLanguage: saved.translationLanguage,
+    recordingMode: task ? 'dictation' : saved.recordingMode, writeTiming: task?.writeTiming ?? saved.writeTiming, meetingSources: saved.meetingSources,
+    textMode: task?.textMode ?? saved.textMode, translationLanguage: saved.translationLanguage,
     languages: saved.languages, dockOnEdge: saved.dockOnEdge,
   });
   function updatePreferences() {
     persist();
+    publishPreferences();
+  }
+  function publishPreferences() {
     const value = prefs();
     say('preferences:state', value);
     languageWindow?.webContents.send('preferences:state', value);
   }
-  function registerShortcut(mode: RecordingMode, value = saved.shortcuts[mode]): boolean {
-    try { return globalShortcut.register(value.replace('Win+', 'Super+'), () => toggle(mode)); }
+  function clearTask() {
+    if (!task) return;
+    task = undefined;
+    publishPreferences();
+  }
+  function registerShortcut(action: ShortcutAction, value = saved.shortcuts[action]): boolean {
+    if (!value) return false;
+    try { return globalShortcut.register(value.replace('Win+', 'Super+'), () => toggle(action)); }
     catch { return false; }
   }
   function registerShortcuts() {
-    for (const mode of AVAILABLE_RECORDING_MODES) {
-      if (!shortcutActive[mode]) shortcutActive[mode] = registerShortcut(mode);
+    for (const action of SHORTCUT_ACTIONS) {
+      if (!shortcutActive[action]) shortcutActive[action] = registerShortcut(action);
     }
   }
-  function toggle(requested?: RecordingMode) {
-    if (quitting || editing || speaker.active || updates.isInstalling()) return;
-    const active = meeting.active ? 'meeting' : dictation.snapshot().phase !== 'idle' || voiceEdit.active ? 'dictation' : null;
-    if (requested && active && requested !== active) return;
-    const mode = active ?? requested ?? saved.recordingMode;
+  function toggle(requested?: ShortcutAction) {
+    if (quitting || editing || updates.isInstalling()) return;
+    if (requested === 'overlay') { closeLanguagePanel(); overlay.expand(); return; }
+    if (speaker.active) return;
+    const active = meeting.active ? 'meeting' : voiceEdit.active ? 'edit' : dictation.snapshot().phase !== 'idle' ? prefs().textMode : null;
+    if (requested && active && requested !== active && (requested !== 'dictation' || active === 'meeting')) return;
     closeLanguagePanel();
     overlay.show();
-    if (mode === 'meeting') {
-      if (meeting.active) meeting.stop();
-      else { wordLearning.capture(); voiceEdit.end(); meeting.start(saved.meetingSources, saved.languages.length === 1 ? saved.languages[0] : 'auto'); }
+    if (active) {
+      if (active === 'meeting') meeting.stop();
+      else if (voiceEdit.active) voiceEdit.toggle();
+      else dictation.toggle();
       return;
     }
-    if (saved.textMode === 'edit') {
-      wordLearning.capture(); voiceEdit.toggle(shortcutActive.dictation ? saved.shortcuts.dictation : undefined); return;
+    clearModelPrompt();
+    if (requested === 'meeting' || !requested && prefs().recordingMode === 'meeting') {
+      wordLearning.capture(); voiceEdit.end(); clearTask();
+      meeting.start(saved.meetingSources, saved.languages.length === 1 ? saved.languages[0] : 'auto');
+      return;
+    }
+    const textMode = requested && requested !== 'dictation' ? requested : prefs().textMode;
+    const writeTiming = textMode === 'original' ? saved.writeTiming : 'sentence';
+    if (textMode !== 'edit') voiceEdit.end();
+    if (requested && requested !== 'dictation') { task = { textMode, writeTiming }; publishPreferences(); }
+    const shortcut = requested && shortcutActive[requested] ? saved.shortcuts[requested] : undefined;
+    if (textMode === 'edit') {
+      wordLearning.capture(); voiceEdit.toggle(shortcut); return;
     }
     if (shouldHoldShortDictation({
-      mode: 'dictation', textMode: saved.textMode, configured: textService.state().configured,
+      mode: 'dictation', textMode, configured: textService.state().configured,
       phase: dictation.snapshot().phase, voiceEditActive: voiceEdit.active,
     })) {
       modelPrompt = true;
@@ -362,27 +388,28 @@ async function start() {
       say('dictation:model-required');
       return;
     }
-    dictation.toggle(shortcutActive.dictation ? saved.shortcuts.dictation : undefined, saved.writeTiming,
-      supportsHotwords(saved.languages) ? saved.hotwords : [], textService.prepare(saved.textMode, saved.translationLanguage,
+    dictation.toggle(shortcut, writeTiming,
+      supportsHotwords(saved.languages) ? saved.hotwords : [], textService.prepare(textMode, saved.translationLanguage,
         [...saved.hotwords.map(word => word.text), ...speaker.listProfiles().map(profile => profile.name)]));
   }
   function finishShortcut(value?: string): string | null {
-    const mode = editing;
-    if (!mode) return null;
+    const action = editing;
+    if (!action) return null;
     editing = null;
     let error = null;
     if (value !== undefined) {
-      const shortcut = normalizeShortcut(value);
-      if (!shortcut) error = '请选择一个组合键或 F1～F12。';
-      else if (AVAILABLE_RECORDING_MODES.some(other => other !== mode && saved.shortcuts[other] === shortcut)) {
-        error = '短听写和会议录音需要不同的快捷键。';
-      } else if (registerShortcut(mode, shortcut)) {
-        const previous = saved.shortcuts[mode];
-        saved.shortcuts[mode] = shortcut;
-        if (persist()) shortcutActive[mode] = true;
+      const shortcut = value === '' ? '' : normalizeShortcut(value);
+      const duplicate = SHORTCUT_ACTIONS.find(other => other !== action && shortcut && saved.shortcuts[other] === shortcut);
+      if (shortcut === undefined) error = '请选择一个组合键或 F1～F12。';
+      else if (!shortcut && AVAILABLE_RECORDING_MODES.some(mode => mode === action)) error = '听写和会议录音需要保留快捷键。';
+      else if (duplicate) error = '此快捷键已用于「' + SHORTCUT_NAMES[duplicate] + '」，请选择其他组合键。';
+      else if (!shortcut || registerShortcut(action, shortcut)) {
+        const previous = saved.shortcuts[action];
+        saved.shortcuts[action] = shortcut;
+        if (persist()) shortcutActive[action] = !!shortcut;
         else {
-          saved.shortcuts[mode] = previous;
-          globalShortcut.unregister(shortcut.replace('Win+', 'Super+'));
+          saved.shortcuts[action] = previous;
+          if (shortcut) globalShortcut.unregister(shortcut.replace('Win+', 'Super+'));
           error = '无法保存快捷键，原设置已保留。';
         }
       } else error = '这个快捷键已被占用，原设置已保留。';
@@ -418,27 +445,29 @@ async function start() {
   handle('desktop:snapshot', () => ({
     dictation: dictation.snapshot(), meeting: meeting.snapshot(), update: updates.snapshot(), preferences: prefs(), dock: overlay.snapshot(), textService: textService.state(),
   }), 'all');
-  function clearModelPrompt() {
+  function clearModelPrompt(keepTask = false) {
     if (!modelPrompt) return;
     modelPrompt = false;
+    if (!keepTask) clearTask();
     if (!window.isDestroyed()) window.setFocusable(false);
     const dict = dictation.snapshot();
     overlay.setAttention(voiceEdit.snapshot().status !== 'idle' || !!(dict.pending || dict.message || meeting.snapshot().message));
   }
   function answerModelPrompt(action: ModelPromptAction) {
     const result = modelPromptResult(action);
+    const oneOff = !!task;
     if (result.startDictation && (quitting || editing || speaker.active || updates.isInstalling() || meeting.active || voiceEdit.active || dictation.snapshot().phase !== 'idle')) {
       clearModelPrompt();
       return;
     }
-    if (result.textMode) {
+    if (result.textMode && !oneOff) {
       saved.textMode = result.textMode;
       saved.recordingMode = 'dictation';
       updatePreferences();
     }
-    clearModelPrompt();
+    clearModelPrompt(oneOff && result.startDictation);
     if (result.openSettings) openSettings(result.openSettings);
-    if (result.startDictation) toggle('dictation');
+    if (result.startDictation) toggle(oneOff ? 'original' : 'dictation');
   }
   handle('dictation:toggle', () => toggle());
   handle('dictation:model-prompt', (action: ModelPromptAction) => {
@@ -579,11 +608,12 @@ async function start() {
   handle('hotwords:delete', (text: string) => saveHotwords(saved.hotwords.filter(word => word.text !== text)), 'settings');
   handle('preferences:recording-mode', (mode: RecordingMode) => {
     if (!AVAILABLE_RECORDING_MODES.includes(mode) || meeting.active || voiceEdit.active || dictation.snapshot().phase !== 'idle') return;
-    const exitEdit = mode === 'dictation' && saved.textMode === 'edit';
-    if (mode === saved.recordingMode && !exitEdit) return;
+    const exitEdit = mode === 'dictation' && prefs().textMode === 'edit';
+    if (mode === saved.recordingMode && !exitEdit && !task) return;
     saved.recordingMode = mode;
     if (mode === 'meeting') { wordLearning.capture(); voiceEdit.end(); }
     else if (exitEdit) { voiceEdit.end(); saved.textMode = 'original'; }
+    clearTask();
     updatePreferences();
   }, 'both');
   handle('preferences:meeting-source', (source: MeetingSource) => {
@@ -601,7 +631,8 @@ async function start() {
   }, 'both');
   handle('preferences:text-mode', (mode: TextMode) => {
     if (!TEXT_MODES.includes(mode) || voiceEdit.active || dictation.snapshot().phase !== 'idle' || meeting.active) return;
-    if (mode !== saved.textMode) voiceEdit.end();
+    if (mode !== saved.textMode || task) voiceEdit.end();
+    clearTask();
     saved.textMode = mode;
     if (mode === 'edit') { wordLearning.capture(); saved.recordingMode = 'dictation'; }
     if (mode !== 'original' && saved.writeTiming !== 'sentence') {
@@ -634,12 +665,12 @@ async function start() {
     updatePreferences();
     return true;
   }, 'settings');
-  handle('preferences:begin-shortcut', (mode: RecordingMode) => {
-    if (!AVAILABLE_RECORDING_MODES.includes(mode) || editing || speaker.active || meeting.active || voiceEdit.active || updates.isInstalling() ||
+  handle('preferences:begin-shortcut', (action: ShortcutAction) => {
+    if (!SHORTCUT_ACTIONS.includes(action) || editing || speaker.active || meeting.active || voiceEdit.active || updates.isInstalling() ||
         dictation.snapshot().phase !== 'idle') return false;
     globalShortcut.unregisterAll();
-    for (const item of AVAILABLE_RECORDING_MODES) shortcutActive[item] = false;
-    editing = mode;
+    for (const item of SHORTCUT_ACTIONS) shortcutActive[item] = false;
+    editing = action;
     return true;
   }, 'settings');
   handle('preferences:finish-shortcut', finishShortcut, 'settings');

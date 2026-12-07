@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { loadPreferences, savePreferences } from '../electron/preferences';
+import { DEFAULT_SHORTCUTS } from '../shared/desktop';
 import { RECOGNITION_LANGUAGES } from '../shared/speech-contracts';
 
 function testSettings(t: TestContext) {
@@ -46,7 +47,7 @@ test('legacy settings keep the shortcut, avatar, and overlay position', t => {
   const legacy = { avatar: 'drop:coral', position: { x: 200, y: 100 } };
   writeFileSync(file, JSON.stringify({ ...legacy, shortcut: 'F8' }), 'utf8');
   assert.deepEqual(loadPreferences(file), {
-    ...legacy, shortcuts: { dictation: 'F8', meeting: 'Ctrl+Alt+Shift+R' },
+    ...legacy, shortcuts: { ...DEFAULT_SHORTCUTS, dictation: 'F8', meeting: 'Ctrl+Alt+Shift+R' },
     recordingMode: 'dictation', writeTiming: 'sentence', dockOnEdge: true, languages: [...RECOGNITION_LANGUAGES],
     meetingSources: ['microphone'], hotwords: [], allowPrerelease: false, autoUpdate: true, textMode: 'original', translationLanguage: 'en',
   });
@@ -66,12 +67,12 @@ test('text processing stays opt-in, persists its language, and migrates streamin
 
 test('the two mode shortcuts persist independently and fall back independently', t => {
   const file = testSettings(t);
-  const shortcuts = { dictation: 'Ctrl+D', meeting: 'Alt+Shift+F8' };
+  const shortcuts = { ...DEFAULT_SHORTCUTS, dictation: 'Ctrl+D', meeting: 'Alt+Shift+F8' };
   savePreferences(file, { ...loadPreferences(file), shortcuts });
   assert.deepEqual(loadPreferences(file).shortcuts, shortcuts);
 
   writeFileSync(file, JSON.stringify({ shortcuts: { ...shortcuts, meeting: 'F13' } }), 'utf8');
-  assert.deepEqual(loadPreferences(file).shortcuts, { dictation: 'Ctrl+D', meeting: 'Ctrl+Alt+Shift+R' });
+  assert.deepEqual(loadPreferences(file).shortcuts, { ...DEFAULT_SHORTCUTS, dictation: 'Ctrl+D', meeting: 'Ctrl+Alt+Shift+R' });
 });
 
 test('a legacy shortcut matching the meeting default stays assigned to dictation', t => {
@@ -81,8 +82,41 @@ test('a legacy shortcut matching the meeting default stays assigned to dictation
     { shortcuts: { dictation: 'Alt+Shift+Ctrl+R', meeting: 'Ctrl+Alt+Shift+R' } },
   ]) {
     writeFileSync(file, JSON.stringify(settings), 'utf8');
-    assert.deepEqual(loadPreferences(file).shortcuts, { dictation: 'Ctrl+Alt+Shift+R', meeting: 'Ctrl+Alt+Shift+M' });
+    assert.deepEqual(loadPreferences(file).shortcuts, { ...DEFAULT_SHORTCUTS, dictation: 'Ctrl+Alt+Shift+R', meeting: 'Ctrl+Alt+Shift+M' });
   }
+});
+
+test('new task and overlay shortcuts default to unassigned without changing existing bindings', t => {
+  const file = testSettings(t);
+  writeFileSync(file, JSON.stringify({ shortcuts: { dictation: 'F8', meeting: 'F9' } }));
+  const shortcuts = loadPreferences(file).shortcuts as Record<string, string>;
+  assert.equal(shortcuts.dictation, 'F8');
+  assert.equal(shortcuts.meeting, 'F9');
+  for (const action of ['translate', 'edit', 'overlay', 'original', 'tidy']) assert.equal(shortcuts[action], '');
+});
+
+test('optional shortcuts normalize, persist, and can be cleared independently', t => {
+  const file = testSettings(t);
+  const saved = loadPreferences(file);
+  const shortcuts = { ...saved.shortcuts, translate: 'Shift+Ctrl+T', edit: 'F8', overlay: 'Ctrl+Space', original: 'F9', tidy: 'F10' };
+  savePreferences(file, { ...saved, shortcuts });
+  const reloaded = loadPreferences(file);
+  assert.deepEqual(reloaded.shortcuts, { ...shortcuts, translate: 'Ctrl+Shift+T' });
+  savePreferences(file, { ...reloaded, shortcuts: { ...reloaded.shortcuts, translate: '' } });
+  const cleared = loadPreferences(file).shortcuts as Record<string, string>;
+  assert.equal(cleared.translate, '');
+  assert.equal(cleared.edit, 'F8');
+  assert.equal(cleared.dictation, saved.shortcuts.dictation);
+});
+
+test('invalid or duplicate optional bindings are dropped while required shortcuts are retained', t => {
+  const file = testSettings(t);
+  writeFileSync(file, JSON.stringify({ shortcuts: {
+    dictation: 'F8', meeting: 'F9', translate: 'F8', edit: 'F10', overlay: 'F10', original: 'F13', tidy: 'Control+T',
+  } }));
+  assert.deepEqual(loadPreferences(file).shortcuts, {
+    dictation: 'F8', meeting: 'F9', translate: '', edit: 'F10', overlay: '', original: '', tidy: '',
+  });
 });
 
 test('dock preference restores a valid saved position and clears a disabled or invalid dock', t => {

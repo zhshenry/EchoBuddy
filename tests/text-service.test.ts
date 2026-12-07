@@ -149,6 +149,49 @@ test('each protocol builds its own path and payload, and does not append a path 
   assert.throws(() => normalizeTextService({ baseUrl: base, model: 'm', protocol: 'other' }));
 });
 
+test('Anthropic provider roots include v1 without duplicating an explicit version or replacing a complete endpoint', () => {
+  for (const base of ['https://api.anthropic.com', 'https://open.bigmodel.cn/api/anthropic', 'https://api.z.ai/api/anthropic', 'https://api.deepseek.com/anthropic']) {
+    const endpoint = base + '/v1/messages';
+    assert.equal(modelEndpoint(base, 'anthropic-messages'), endpoint);
+    assert.equal(modelEndpoint(base + '/', 'anthropic-messages'), endpoint);
+    assert.equal(modelEndpoint(base + '/v1', 'anthropic-messages'), endpoint);
+    assert.equal(modelEndpoint(endpoint, 'anthropic-messages'), endpoint);
+    assert.equal(modelEndpoint(base + '/messages', 'anthropic-messages'), base + '/messages');
+  }
+  assert.equal(modelEndpoint('https://proxy.example/custom', 'anthropic-messages'), 'https://proxy.example/custom/messages');
+});
+
+test('testing an Anthropic root reaches the versioned message route', async t => {
+  const f = await fixture(t);
+  f.respond(200, JSON.stringify({ type: 'message', content: [{ type: 'thinking', thinking: 'fixture' }, { type: 'text', text: 'OK' }], stop_reason: 'end_turn' }));
+  const baseUrl = new URL('/api/anthropic', f.baseUrl).href;
+  assert.equal((await f.service.test({ baseUrl, model: 'GLM-5.3-Flash', protocol: 'anthropic-messages', apiKey: 'fixture-key' })).ok, true);
+  assert.equal(f.requests[0].url, '/api/anthropic/v1/messages');
+  assert.equal(f.requests[0].body.model, 'GLM-5.3-Flash');
+  assert.equal(f.service.state().configured, false);
+});
+
+test('HTTP 200 provider errors are not misreported as empty model text and cannot expose provider bodies', async t => {
+  const f = await fixture(t);
+  for (const body of [{ code: 500, msg: 'provider-secret' }, { code: '500', msg: 'provider-secret' }, { type: 'error', error: { code: 1211, message: 'provider-secret' } }]) {
+    f.respond(200, JSON.stringify(body));
+    const result = await f.service.test({ baseUrl: f.baseUrl, model: 'fixture', protocol: 'anthropic-messages' });
+    assert.equal(result.ok, false);
+    assert.match(result.message, /服务返回错误/);
+    assert.match(result.message, /500|1211/);
+    assert.equal(result.message.includes('provider-secret'), false);
+    assert.equal(result.message.includes('没有返回有效文字'), false);
+  }
+  f.respond(200, JSON.stringify({ type: 'error', error: { code: 'provider-secret', message: 'provider-secret' } }));
+  const result = await f.service.test({ baseUrl: f.baseUrl, model: 'fixture', protocol: 'anthropic-messages' });
+  assert.equal(result.ok, false);
+  assert.equal(result.message.includes('provider-secret'), false);
+  for (const code of [0, 200, '200']) {
+    f.respond(200, JSON.stringify({ code, content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn' }));
+    assert.equal((await f.service.test({ baseUrl: f.baseUrl, model: 'fixture', protocol: 'anthropic-messages' })).ok, true);
+  }
+});
+
 test('test connection sends one minimal request for the selected protocol and does not save it', async t => {
   const f = await fixture(t);
   const cases = [
