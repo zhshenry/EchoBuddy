@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { ArrowsClockwise, Keyboard, Microphone, Minus, Palette, PencilSimple, Sparkle, Waveform, X } from '@phosphor-icons/react';
 import { botAvatarChoice, botAvatarColors } from '../../shared/bot-avatar';
-import { SHORTCUT_NAMES, resolveSettingsPage, type DesktopSnapshot, type SettingsDestination, type ShortcutAction } from '../../shared/desktop';
+import { SHORTCUT_ACTIONS, SHORTCUT_NAMES, resolveSettingsPage, type DesktopSnapshot, type SettingsDestination, type ShortcutAction } from '../../shared/desktop';
 import { BotAvatar } from '../avatars/BotAvatar';
 import { AvatarPicker } from './AvatarPicker';
 import { HotwordSettings } from './HotwordSettings';
@@ -25,14 +25,8 @@ const pages = [
   { id: 'feedback', label: '问题反馈', icon: PencilSimple },
 ] as const;
 
-const shortcutGroups = [
-  { label: '常用操作', actions: ['dictation', 'meeting', 'overlay'] },
-  { label: '指定任务', actions: ['translate', 'edit', 'original', 'tidy'] },
-] as const;
 const shortcutDescriptions: Record<ShortcutAction, string> = {
-  dictation: '使用当前设置开始听写，再按一次停止。',
   meeting: '开始会议录音，再按一次停止并保存。',
-  overlay: '显示并展开浮窗，不开始录音。',
   translate: '停录后翻译为已选目标语言，再写入。',
   edit: '选中文字后说修改要求，预览后确认替换。',
   original: '按识别原文写入，沿用当前写入时机。',
@@ -124,7 +118,6 @@ export function SettingsWindow({ dictation, meeting, preferences, update, textSe
       setBindingError(message ? { action, message } : null);
     }
   }
-
   return <main className="settings-window" aria-labelledby="settings-title" onPointerDown={event => {
     if (languagesOpen && event.target instanceof Element && !event.target.closest('.language-selector')) void desktop.closeLanguagePanel();
   }}>
@@ -174,11 +167,10 @@ export function SettingsWindow({ dictation, meeting, preferences, update, textSe
           </section>
         </>}
         {page === 'shortcuts' && <>
-          <p className="text-hint shortcut-intro">任务快捷键按一次开始，再按一次停止。录音中不切换任务；录入时按 Esc 取消。</p>
-          {shortcutGroups.map(group => <section className="settings-section" key={group.label}>
-            <h2>{group.label}</h2>
-            {group.label === '指定任务' && <p className="text-hint">仅用于本次任务，结束后恢复原设置。新增项可按需设置。</p>}
-            {group.actions.map(action => {
+          <p className="text-hint shortcut-intro">每个快捷键执行固定任务，按一次开始，再按同一个停止。录音中不切换任务；设置组合键时按 Esc 取消。</p>
+          <section className="settings-section">
+            <h2>快捷键</h2>
+            {SHORTCUT_ACTIONS.map(action => {
               const label = SHORTCUT_NAMES[action] + '快捷键';
               const shortcut = preferences.shortcuts[action];
               const isBinding = binding === action;
@@ -196,12 +188,12 @@ export function SettingsWindow({ dictation, meeting, preferences, update, textSe
                     {isBinding ? '按下新组合键' : shortcut ? <span className="keys">{shortcut.split('+').map(key => <kbd key={key}>{key}</kbd>)}</span> : '未设置'}
                     <PencilSimple size={14} aria-hidden="true" />
                   </button>
-                  {action !== 'dictation' && action !== 'meeting' && shortcut && <button type="button" className="key-button shortcut-clear"
+                  {action !== 'original' && action !== 'meeting' && shortcut && <button type="button" className="key-button shortcut-clear"
                     aria-label={'清除' + label} title="清除绑定" disabled={busy || binding !== null} onClick={() => void clearShortcut(action)}><X size={14} /></button>}
                 </div>
               </div>;
             })}
-          </section>)}
+          </section>
         </>}
         {page === 'updates' && <section className="settings-section settings-updates">
           <h2>版本更新</h2>

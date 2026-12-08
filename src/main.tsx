@@ -25,7 +25,7 @@ const initial: DesktopSnapshot = {
   dictation: { phase: 'idle', sessionId: null, recordingStartedAt: null, hotwordsActive: false, pending: '', message: '', reveal: 0, clearRevision: 0 },
   meeting: initialMeetingCapture,
   preferences: {
-    avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, shortcutActive: { dictation: true, meeting: true, translate: false, edit: false, overlay: false, original: false, tidy: false },
+    avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, shortcutActive: { original: true, tidy: false, translate: false, meeting: true, edit: false },
     recordingMode: 'dictation', writeTiming: 'sentence', meetingSources: ['microphone'], languages: [...RECOGNITION_LANGUAGES], dockOnEdge: true,
     textMode: 'original', translationLanguage: 'en',
   },
@@ -232,8 +232,7 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
   const avatar = <BotAvatar avatar={preferences.avatar} motionId="echobuddy-dictation"
     activity={recording ? 'working' : busy ? 'thinking' : 'idle'} />;
   const action = meeting ? 'meeting' : preferences.textMode;
-  const shortcut = preferences.shortcutActive[action] ? preferences.shortcuts[action]
-    : !meeting && preferences.shortcutActive.dictation ? preferences.shortcuts.dictation : '';
+  const shortcut = preferences.shortcutActive[action] ? preferences.shortcuts[action] : '';
   const recordTitle = shortcut ? label + ' · ' + shortcut : label;
   const recordButton = (small: boolean) => <button type="button" className="power" disabled={phase === 'finishing'} aria-label={label}
     title={recordTitle} onClick={() => void desktop.toggle()}>

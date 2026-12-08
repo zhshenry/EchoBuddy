@@ -348,10 +348,9 @@ async function start() {
   }
   function toggle(requested?: ShortcutAction) {
     if (quitting || editing || updates.isInstalling()) return;
-    if (requested === 'overlay') { closeLanguagePanel(); overlay.expand(); return; }
     if (speaker.active) return;
     const active = meeting.active ? 'meeting' : voiceEdit.active ? 'edit' : dictation.snapshot().phase !== 'idle' ? prefs().textMode : null;
-    if (requested && active && requested !== active && (requested !== 'dictation' || active === 'meeting')) return;
+    if (requested && active && requested !== active) return;
     closeLanguagePanel();
     overlay.show();
     if (active) {
@@ -366,10 +365,10 @@ async function start() {
       meeting.start(saved.meetingSources, saved.languages.length === 1 ? saved.languages[0] : 'auto');
       return;
     }
-    const textMode = requested && requested !== 'dictation' ? requested : prefs().textMode;
+    const textMode = requested ?? prefs().textMode;
     const writeTiming = textMode === 'original' ? saved.writeTiming : 'sentence';
     if (textMode !== 'edit') voiceEdit.end();
-    if (requested && requested !== 'dictation') { task = { textMode, writeTiming }; publishPreferences(); }
+    if (requested) { task = { textMode, writeTiming }; publishPreferences(); }
     const shortcut = requested && shortcutActive[requested] ? saved.shortcuts[requested] : undefined;
     if (textMode === 'edit') {
       wordLearning.capture(); voiceEdit.toggle(shortcut); return;
@@ -401,7 +400,7 @@ async function start() {
       const shortcut = value === '' ? '' : normalizeShortcut(value);
       const duplicate = SHORTCUT_ACTIONS.find(other => other !== action && shortcut && saved.shortcuts[other] === shortcut);
       if (shortcut === undefined) error = '请选择一个组合键或 F1～F12。';
-      else if (!shortcut && AVAILABLE_RECORDING_MODES.some(mode => mode === action)) error = '听写和会议录音需要保留快捷键。';
+      else if (!shortcut && (action === 'original' || action === 'meeting')) error = '原文听写和会议录音需要保留快捷键。';
       else if (duplicate) error = '此快捷键已用于「' + SHORTCUT_NAMES[duplicate] + '」，请选择其他组合键。';
       else if (!shortcut || registerShortcut(action, shortcut)) {
         const previous = saved.shortcuts[action];
@@ -467,7 +466,7 @@ async function start() {
     }
     clearModelPrompt(oneOff && result.startDictation);
     if (result.openSettings) openSettings(result.openSettings);
-    if (result.startDictation) toggle(oneOff ? 'original' : 'dictation');
+    if (result.startDictation) toggle('original');
   }
   handle('dictation:toggle', () => toggle());
   handle('dictation:model-prompt', (action: ModelPromptAction) => {

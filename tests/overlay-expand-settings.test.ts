@@ -135,7 +135,7 @@ function snapshot(patch: {
     },
     meeting: { ...initialMeetingCapture, ...patch.meeting },
     preferences: {
-      avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, shortcutActive: { dictation: true, meeting: true, translate: false, edit: false, overlay: false, original: false, tidy: false },
+      avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, shortcutActive: { original: true, tidy: false, translate: false, meeting: true, edit: false },
       recordingMode: patch.recordingMode ?? 'dictation', writeTiming: patch.writeTiming ?? 'sentence', meetingSources: ['microphone'], languages: [...RECOGNITION_LANGUAGES], dockOnEdge: true,
       textMode: patch.textMode ?? 'original', translationLanguage: 'en',
     },

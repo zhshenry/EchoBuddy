@@ -32,13 +32,14 @@ export function loadPreferences(path: string): SavedPreferences {
     const dockOnEdge = typeof saved.dockOnEdge === 'boolean' ? saved.dockOnEdge : defaults.dockOnEdge;
     const languages = Array.isArray(saved.languages)
       ? RECOGNITION_LANGUAGES.filter(language => saved.languages.includes(language)) : [];
-    const dictationShortcut = normalizeShortcut(saved.shortcuts?.dictation) ?? normalizeShortcut(saved.shortcut) ?? DEFAULT_SHORTCUTS.dictation;
+    const originalShortcut = normalizeShortcut(saved.shortcuts?.original) ?? normalizeShortcut(saved.shortcuts?.dictation)
+      ?? normalizeShortcut(saved.shortcut) ?? DEFAULT_SHORTCUTS.original;
     const meetingShortcut = normalizeShortcut(saved.shortcuts?.meeting);
-    const defaultMeeting = dictationShortcut === DEFAULT_SHORTCUTS.meeting ? 'Ctrl+Alt+Shift+M' : DEFAULT_SHORTCUTS.meeting;
-    const shortcuts = { ...DEFAULT_SHORTCUTS, dictation: dictationShortcut,
-      meeting: meetingShortcut && meetingShortcut !== dictationShortcut ? meetingShortcut : defaultMeeting };
+    const defaultMeeting = originalShortcut === DEFAULT_SHORTCUTS.meeting ? 'Ctrl+Alt+Shift+M' : DEFAULT_SHORTCUTS.meeting;
+    const shortcuts = { ...DEFAULT_SHORTCUTS, original: originalShortcut,
+      meeting: meetingShortcut && meetingShortcut !== originalShortcut ? meetingShortcut : defaultMeeting };
     for (const action of SHORTCUT_ACTIONS) {
-      if (AVAILABLE_RECORDING_MODES.some(mode => mode === action)) continue;
+      if (action === 'original' || action === 'meeting') continue;
       const shortcut = normalizeShortcut(saved.shortcuts?.[action]);
       if (shortcut && !Object.values(shortcuts).includes(shortcut)) shortcuts[action] = shortcut;
     }

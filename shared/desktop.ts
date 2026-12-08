@@ -22,13 +22,13 @@ export interface DictationState {
 
 export type RecordingMode = 'dictation' | 'meeting';
 export const AVAILABLE_RECORDING_MODES: readonly RecordingMode[] = ['dictation', 'meeting'];
-export const SHORTCUT_ACTIONS = ['dictation', 'meeting', 'translate', 'edit', 'overlay', 'original', 'tidy'] as const;
+export const SHORTCUT_ACTIONS = ['original', 'tidy', 'translate', 'meeting', 'edit'] as const;
 export type ShortcutAction = typeof SHORTCUT_ACTIONS[number];
 export const SHORTCUT_NAMES: Readonly<Record<ShortcutAction, string>> = {
-  dictation: '听写', meeting: '会议录音', translate: '翻译听写', edit: '语音改稿', overlay: '唤出浮窗', original: '原文听写', tidy: '润色听写',
+  original: '原文听写', tidy: '润色听写', translate: '翻译听写', meeting: '会议录音', edit: '语音改稿',
 };
 export const DEFAULT_SHORTCUTS: Readonly<Record<ShortcutAction, string>> = {
-  dictation: 'Ctrl+Alt+M', meeting: 'Ctrl+Alt+Shift+R', translate: '', edit: '', overlay: '', original: '', tidy: '',
+  original: 'Ctrl+Alt+M', tidy: '', translate: '', meeting: 'Ctrl+Alt+Shift+R', edit: '',
 };
 export type WriteTiming = 'streaming' | 'sentence';
 export const DOCK_SIDES = ['left', 'right', 'top'] as const;

@@ -98,7 +98,7 @@ function bridge(): DesktopBridge {
 
 function preferences(textMode: DesktopSnapshot['preferences']['textMode'] = 'tidy'): DesktopSnapshot['preferences'] {
   return {
-    avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, shortcutActive: { dictation: true, meeting: true, translate: false, edit: false, overlay: false, original: false, tidy: false },
+    avatar: 'drop:coral', shortcuts: { ...DEFAULT_SHORTCUTS }, shortcutActive: { original: true, tidy: false, translate: false, meeting: true, edit: false },
     recordingMode: 'dictation', writeTiming: 'sentence', meetingSources: ['microphone'], languages: [...RECOGNITION_LANGUAGES], dockOnEdge: true,
     textMode, translationLanguage: 'en',
   };
@@ -155,22 +155,52 @@ function rule(selector: string): string {
   return body;
 }
 
-test('shortcut settings group all seven actions and leave new bindings optional without false conflicts', async () => {
+test('shortcut settings show five fixed tasks without a general dictation or advanced group', async () => {
   const value = snapshot('original');
   const view = await mount(createElement(SettingsWindow, value));
   try {
     await click(button('快捷键'));
-    assert.deepEqual([...document.querySelectorAll('.settings-content h2')].map(item => item.textContent), ['常用操作', '指定任务']);
+    assert.equal(document.querySelector('details'), null);
+    assert.deepEqual([...document.querySelectorAll('.shortcut-row h3')].map(item => item.textContent), ['原文听写', '润色听写', '翻译听写', '会议录音', '语音改稿']);
+    assert.equal(document.querySelector('[aria-label="修改听写快捷键"]'), null);
+    assert.equal(document.querySelector('[aria-label="修改唤出浮窗快捷键"]'), null);
     for (const action of SHORTCUT_ACTIONS) assert.equal(button('修改' + SHORTCUT_NAMES[action] + '快捷键').disabled, false);
-    assert.equal([...document.querySelectorAll('.key-button')].filter(item => item.textContent?.includes('未设置')).length, 5);
+    assert.equal([...document.querySelectorAll('.key-button')].filter(item => item.textContent?.includes('未设置')).length, 3);
     assert.equal(document.querySelectorAll('.shortcut-error').length, 0);
     assert.equal(document.querySelectorAll('.shortcut-clear').length, 0);
-    assert.match(document.body.textContent ?? '', /仅用于本次任务，结束后恢复原设置/);
+    assert.match(document.querySelector('.shortcut-intro')?.textContent ?? '', /执行固定任务.*再按同一个停止/);
+  } finally { await view.unmount(); }
+});
+
+test('fixed task bindings stay visible and occupied keys are reported in their own rows', async () => {
+  const value = snapshot('original');
+  value.preferences.shortcuts.original = 'F8'; value.preferences.shortcutActive.original = true;
+  value.preferences.shortcuts.translate = 'F9'; value.preferences.shortcutActive.translate = false;
+  const view = await mount(createElement(SettingsWindow, value));
+  try {
+    await click(button('快捷键'));
+    assert.equal(document.querySelectorAll('.shortcut-error').length, 1);
+    const row = button('修改翻译听写快捷键').closest('.shortcut-row')!;
+    assert.match(row.querySelector('.shortcut-error')?.textContent ?? '', /已被占用/);
+    assert.match(button('修改原文听写快捷键').textContent ?? '', /F8/);
+    assert.match(button('修改翻译听写快捷键').textContent ?? '', /F9/);
+  } finally { await view.unmount(); }
+});
+
+test('the microphone tooltip shows only the current fixed task binding', async () => {
+  const value = snapshot('translate', true);
+  let view = await mount(createElement(App, value));
+  try {
+    assert.equal(button('开始听写').title, '开始听写');
+    await view.unmount();
+    value.preferences.shortcuts.translate = 'F9'; value.preferences.shortcutActive.translate = true;
+    view = await mount(createElement(App, value));
+    assert.equal(button('开始听写').title, '开始听写 · F9');
   } finally { await view.unmount(); }
 });
 
 test('task shortcut recording captures the requested action, reports conflicts, and Escape cancels without closing settings', async () => {
-  calls.shortcutAllowed = true; calls.shortcutError = '此快捷键已用于「听写」，请选择其他组合键。';
+  calls.shortcutAllowed = true; calls.shortcutError = '此快捷键已用于「原文听写」，请选择其他组合键。';
   const view = await mount(createElement(SettingsWindow, snapshot('original')));
   try {
     await click(button('快捷键'));
@@ -182,7 +212,7 @@ test('task shortcut recording captures the requested action, reports conflicts, 
     await settle();
     assert.deepEqual(calls.shortcutBegins, ['translate']);
     assert.deepEqual(calls.shortcutFinishes, ['Ctrl+Shift+T']);
-    assert.match(document.querySelector('.shortcut-error')?.textContent ?? '', /已用于「听写」/);
+    assert.match(document.querySelector('.shortcut-error')?.textContent ?? '', /已用于「原文听写」/);
     assert.match(button('修改翻译听写快捷键').textContent ?? '', /未设置/);
 
     calls.shortcutError = null;
@@ -208,7 +238,7 @@ test('optional shortcuts can be cleared, and recording locks every shortcut edit
     await click(button('清除语音改稿快捷键'));
     assert.deepEqual(calls.shortcutBegins, ['edit']);
     assert.deepEqual(calls.shortcutFinishes, ['']);
-    assert.equal(document.querySelector('[aria-label="清除听写快捷键"]'), null);
+    assert.equal(document.querySelector('[aria-label="清除原文听写快捷键"]'), null);
     await view.unmount();
     value.dictation.phase = 'recording';
     view = await mount(createElement(SettingsWindow, value));
@@ -277,8 +307,8 @@ test('short dictation is held only for unconfigured tidy or translate, and the t
   const answer = main.slice(main.indexOf('function answerModelPrompt'), main.indexOf("handle('dictation:toggle'"));
   assert.match(answer, /modelPromptResult\(action\)/);
   assert.match(answer, /openSettings\(result\.openSettings\)/);
-  assert.match(answer, /toggle\(oneOff \? 'original' : 'dictation'\)/);
-  assert.ok(answer.indexOf('if (result.textMode && !oneOff)') < answer.indexOf("toggle(oneOff ? 'original' : 'dictation')"));
+  assert.match(answer, /toggle\('original'\)/);
+  assert.ok(answer.indexOf('if (result.textMode && !oneOff)') < answer.indexOf("toggle('original')"));
 });
 
 test('settings navigation puts AI 模型 after 语音 and moves the model form off the voice page', async () => {
