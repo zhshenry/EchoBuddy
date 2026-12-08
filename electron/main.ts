@@ -108,11 +108,12 @@ async function start() {
     return net.fetch(pathToFileURL(file).href);
   });
 
+  const input = new WindowsInput(inputPath);
   const overlay = createOverlay(preload, icon, saved, (position, dock) => {
     saved.position = position;
     saved.dock = dock;
     persist();
-  });
+  }, handle => input.overlayInputReady(handle));
   const { window } = overlay;
   let settingsWindow: BrowserWindow | undefined;
   registerFeedbackIpc('echobuddy', () => settingsWindow?.webContents, settingsUrl);
@@ -295,7 +296,6 @@ async function start() {
   session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) =>
     canRecord(contents) && permission === 'media' && details.mediaType === 'audio');
 
-  const input = new WindowsInput(inputPath);
   const wordLearning = learning = new WordLearning(join(app.getPath('userData'), 'word-learning.json'), input,
     () => saved.hotwords, saveHotwords, value => say('learning:state', value));
   const dictation = new Dictation(speech, input, value => {

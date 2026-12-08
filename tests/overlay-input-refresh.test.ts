@@ -5,10 +5,11 @@ import {
   type OverlaySessionSignal,
 } from '../electron/overlay-input-refresh';
 
-function harness(canRefresh: () => boolean = () => true) {
+function harness(canRefresh: () => boolean = () => true, verify?: () => Promise<boolean | undefined>) {
   const queued: Array<() => void> = [];
+  const delays: number[] = [];
   let refreshes = 0;
-  const refresh = createOverlayInputRefresh(() => { refreshes += 1; }, run => queued.push(run), canRefresh);
+  const refresh = createOverlayInputRefresh(() => { refreshes += 1; }, (run, delay) => { queued.push(run); delays.push(delay); }, canRefresh, verify);
   return {
     signal: refresh.signal,
     flush() {
@@ -18,8 +19,93 @@ function harness(canRefresh: () => boolean = () => true) {
     },
     get refreshes() { return refreshes; },
     get queued() { return queued.length; },
+    delays,
+    stop: refresh.stop,
   };
 }
+
+const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test('a refresh is retried while the native input child remains hidden and stops after verified recovery', async () => {
+  const states = [false, false, true];
+  const win = harness(() => true, async () => states.shift());
+  win.signal('reveal');
+  win.flush(); await settle();
+  assert.equal(win.refreshes, 1);
+  assert.equal(win.queued, 1);
+  win.flush(); await settle();
+  assert.equal(win.refreshes, 2);
+  win.flush(); await settle();
+  assert.equal(win.refreshes, 3);
+  assert.equal(win.queued, 0);
+  assert.deepEqual(win.delays, [0, 100, 300]);
+});
+
+test('a permanently hidden input child receives only three retries per recovery request', async () => {
+  const win = harness(() => true, async () => false);
+  win.signal('input-hidden');
+  for (let attempt = 0; attempt < 6; attempt++) { win.flush(); await settle(); }
+  assert.equal(win.refreshes, 4);
+  assert.equal(win.queued, 0);
+  assert.deepEqual(win.delays, [0, 100, 300, 1000]);
+  win.signal('reveal');
+  assert.equal(win.queued, 1);
+});
+
+test('locking during verification defers further refreshes until unlock', async () => {
+  let ready!: (value: boolean) => void;
+  const win = harness(() => true, () => new Promise(resolve => { ready = resolve; }));
+  win.signal('reveal'); win.flush();
+  win.signal('lock-screen');
+  ready(false); await settle();
+  assert.equal(win.queued, 0);
+  assert.equal(win.refreshes, 1);
+  win.signal('unlock-screen');
+  win.flush();
+  assert.equal(win.refreshes, 2);
+  ready(true); await settle();
+  assert.equal(win.queued, 0);
+});
+
+test('a reveal arriving during verification starts a fresh cycle without concurrent native checks', async () => {
+  let ready!: (value: boolean) => void;
+  const win = harness(() => true, () => new Promise(resolve => { ready = resolve; }));
+  win.signal('reveal'); win.flush();
+  win.signal('reveal');
+  assert.equal(win.queued, 0);
+  ready(true); await settle();
+  assert.equal(win.queued, 1);
+  win.flush();
+  assert.equal(win.refreshes, 2);
+  ready(true); await settle();
+  assert.equal(win.queued, 0);
+});
+
+test('hiding before a retry pauses recovery and closing during verification never schedules more work', async () => {
+  let visible = true;
+  const win = harness(() => visible, async () => false);
+  win.signal('reveal'); win.flush(); await settle();
+  visible = false;
+  win.flush(); await settle();
+  assert.equal(win.refreshes, 1);
+  assert.equal(win.queued, 0);
+  visible = true;
+  win.signal('show'); win.flush(); await settle();
+  assert.equal(win.refreshes, 2);
+  win.stop(); win.flush(); await settle();
+  win.signal('reveal');
+  assert.equal(win.refreshes, 2);
+  assert.equal(win.queued, 0);
+});
+
+test('a missing or failed native checker keeps the initial fallback without a retry loop', async () => {
+  for (const verify of [async () => undefined, async () => { throw new Error('helper unavailable'); }]) {
+    const win = harness(() => true, verify);
+    win.signal('reveal'); win.flush(); await settle();
+    assert.equal(win.refreshes, 1);
+    assert.equal(win.queued, 0);
+  }
+});
 
 test('show, restore, and a display change do not refresh unless one is armed', () => {
   const win = harness();

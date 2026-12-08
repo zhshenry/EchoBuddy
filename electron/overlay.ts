@@ -7,6 +7,7 @@ import { dockAfterDrag, dockBounds, dockWindowLayout, fitOverlay, overlayMinHeig
 export function createOverlay(
   preload: string, icon: string, saved: Pick<SavedPreferences, 'position' | 'dock' | 'dockOnEdge'>,
   remember: (position: Point, dock?: DockPlacement) => void,
+  inputReady?: (handle: Buffer) => Promise<boolean | undefined>,
 ) {
   const display = saved.position ? screen.getDisplayNearestPoint(saved.position) : screen.getPrimaryDisplay();
   let anchor = saved.position ?? { x: display.workArea.x + display.workArea.width - width - 20, y: display.workArea.y + 68 };
@@ -25,6 +26,7 @@ export function createOverlay(
   let motionTimer: NodeJS.Timeout | undefined;
   let motionId = 0;
   let restoreRefreshTask: NodeJS.Immediate | undefined;
+  let restoreRetryTimer: NodeJS.Timeout | undefined;
 
   const window = new BrowserWindow({
     x: anchor.x, y: anchor.y, width, height, minWidth: width, minHeight,
@@ -85,6 +87,7 @@ export function createOverlay(
     applyShape();
     publishDock();
     syncPointerTracking();
+    checkNativeInput();
   }
 
   function setCompact(next: boolean) {
@@ -105,6 +108,7 @@ export function createOverlay(
     applyShape();
     publishDock();
     syncPointerTracking();
+    if (!motion) checkNativeInput();
   }
 
   // Windows handles pointer events over native drag regions before Chromium sees them.
@@ -164,6 +168,7 @@ export function createOverlay(
     const bounds = window.getBounds();
     window.setBounds({ ...bounds, width: bounds.width + 1 });
     window.setBounds(bounds);
+    applyShape();
     // A topmost flag can survive a lost native stacking order.
     // Reset it before raising without activating the window.
     window.setAlwaysOnTop(false);
@@ -172,15 +177,39 @@ export function createOverlay(
   }
   const inputRefresh = process.platform === 'win32' ? createOverlayInputRefresh(
     refreshAfterRestore,
-    run => {
-      restoreRefreshTask = setImmediate(() => {
+    (run, delay) => {
+      if (delay) restoreRetryTimer = setTimeout(() => {
+        restoreRetryTimer = undefined;
+        run();
+      }, delay);
+      else restoreRefreshTask = setImmediate(() => {
         restoreRefreshTask = undefined;
         run();
       });
     },
     () => !window.isDestroyed() && !window.isMinimized() && window.isVisible(),
+    inputReady && (() => inputReady(window.getNativeWindowHandle())),
   ) : undefined;
   const signalInput = (name: OverlayInputSignal) => inputRefresh?.signal(name);
+  let checkingInput = false, pointerWasInside = false;
+  function checkNativeInput() {
+    if (!inputRefresh || !inputReady || checkingInput || window.isDestroyed() || !window.isVisible() || window.isMinimized()) return;
+    checkingInput = true;
+    void inputReady(window.getNativeWindowHandle()).then(ready => {
+      if (ready === false && !window.isDestroyed() && window.isVisible() && !window.isMinimized()) signalInput('input-hidden');
+    }, () => {}).finally(() => { checkingInput = false; });
+  }
+  // Native sampling still works when Chromium's hidden input child cannot emit pointer events.
+  const inputWatchTimer = inputRefresh && inputReady ? setInterval(() => {
+    if (window.isDestroyed() || !window.isVisible() || window.isMinimized()) { pointerWasInside = false; return; }
+    const cursor = screen.getCursorScreenPoint(), bounds = window.getContentBounds();
+    const region = windowRegion() ?? { x: 0, y: 0, width: bounds.width, height: bounds.height };
+    const x = cursor.x - bounds.x, y = cursor.y - bounds.y;
+    const inside = x >= region.x && y >= region.y && x < region.x + region.width && y < region.y + region.height;
+    if (inside && !pointerWasInside) checkNativeInput();
+    pointerWasInside = inside;
+  }, 200) : undefined;
+  inputWatchTimer?.unref();
   function show() {
     if (window.isMinimized()) window.restore();
     if (!window.isVisible()) window.showInactive();
@@ -300,7 +329,10 @@ export function createOverlay(
     off: (signal, listener) => subscribeSession(signal, listener, false),
   }, signal => inputRefresh.signal(signal)) : undefined;
   window.on('closed', () => {
+    inputRefresh?.stop();
     clearImmediate(restoreRefreshTask);
+    clearTimeout(restoreRetryTimer);
+    clearInterval(inputWatchTimer);
     stopSessionRefresh?.();
     clearTimeout(pointerTimer);
     clearTimeout(motionTimer);

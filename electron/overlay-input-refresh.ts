@@ -7,7 +7,7 @@ export const overlaySessionSignals = [
 ] as const;
 
 export type OverlaySessionSignal = typeof overlaySessionSignals[number];
-export type OverlayInputSignal = OverlaySessionSignal | 'minimize' | 'show' | 'restore' | 'reveal';
+export type OverlayInputSignal = OverlaySessionSignal | 'minimize' | 'show' | 'restore' | 'reveal' | 'input-hidden';
 
 export type OverlaySessionEvents = {
   on(signal: OverlaySessionSignal, listener: () => void): void;
@@ -25,56 +25,76 @@ export type OverlaySessionEvents = {
  * runs one that is already waiting, so an ordinary resolution change does not
  * move the window. An explicit reveal always arms recovery, even if the window
  * still reports visible. Bounds and stacking recovery stay with the caller
- * and are scheduled once.
+ * and are coalesced. A native check can request at most three delayed retries.
  */
 export function createOverlayInputRefresh(
   refresh: () => void,
-  schedule: (run: () => void) => void = run => { setImmediate(run); },
+  schedule: (run: () => void, delay: number) => void = (run, delay) => {
+    if (delay) setTimeout(run, delay).unref();
+    else setImmediate(run);
+  },
   canRefresh: () => boolean = () => true,
-): { signal(name: OverlayInputSignal): void } {
+  verify?: () => Promise<boolean | undefined>,
+): { signal(name: OverlayInputSignal): void; stop(): void } {
   let armed = false;
   let scheduled = false;
   let locked = false;
   let suspended = false;
+  let stopped = false;
+  let revision = 0;
+  let attempt = 0;
+  const retryDelays = [100, 300, 1000];
+  const arm = () => { armed = true; attempt = 0; revision++; };
 
   const run = () => {
-    if (!armed || scheduled || locked || suspended) return;
+    if (!armed || scheduled || locked || suspended || stopped) return;
     scheduled = true;
     schedule(() => {
-      scheduled = false;
-      if (!armed || locked || suspended || !canRefresh()) return;
-      armed = false;
+      if (!armed || locked || suspended || stopped || !canRefresh()) { scheduled = false; return; }
+      const current = revision;
       refresh();
-    });
+      const finish = (ready?: boolean) => {
+        scheduled = false;
+        if (stopped) return;
+        if (current !== revision) { run(); return; }
+        if (ready === false && attempt < retryDelays.length) { attempt++; run(); }
+        else armed = false;
+      };
+      if (verify) void verify().then(finish, () => finish());
+      else finish();
+    }, attempt ? retryDelays[attempt - 1] : 0);
   };
 
   return {
+    stop() { stopped = true; armed = false; revision++; },
     signal(name) {
+      if (stopped) return;
       switch (name) {
         case 'minimize':
-          armed = true;
+          arm();
           return;
         case 'reveal':
-          armed = true;
+        case 'input-hidden':
+          arm();
           run();
           return;
         case 'lock-screen':
           locked = true;
-          armed = true;
+          arm();
           return;
         case 'suspend':
           suspended = true;
-          armed = true;
+          arm();
           return;
         case 'unlock-screen':
           locked = false;
-          armed = true;
+          arm();
           run();
           return;
         case 'resume': {
           const wasSuspended = suspended;
           suspended = false;
-          if (wasSuspended) armed = true;
+          if (wasSuspended) arm();
           run();
           return;
         }

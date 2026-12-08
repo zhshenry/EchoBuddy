@@ -14,6 +14,11 @@ export class WindowsInput {
 
   constructor(private readonly executable: string) {}
 
+  async overlayInputReady(handle: Buffer): Promise<boolean | undefined> {
+    const value = await this.ask('overlay-input ' + Buffer.from(handle).reverse().toString('hex'));
+    return value === 'ready' ? true : value === 'hidden' ? false : undefined;
+  }
+
   async capture(shortcut?: string, streaming = false): Promise<CaptureResult> {
     const value = await this.ask(this.captureCommand(streaming ? 'capture-stream' : 'capture', shortcut));
     const result = value === 'captured-tsf' ? 'captured' : value === 'captured' || value === 'paste-on-stop' ? value : 'unavailable';

@@ -77,6 +77,15 @@ static bool windowClassIs(HWND window, const wchar_t* expected) {
     return GetClassNameW(window, name, ARRAYSIZE(name)) && _wcsicmp(name, expected) == 0;
 }
 
+static const char* overlayInputState(HWND window, DWORD appPid) {
+    DWORD owner = 0;
+    GetWindowThreadProcessId(window, &owner);
+    if (owner != appPid || !IsWindowVisible(window) || !IsWindowEnabled(window) ||
+        GetAncestor(window, GA_ROOT) != window || !windowClassIs(window, L"Chrome_WidgetWin_1")) return "unavailable";
+    const HWND child = FindWindowExW(window, nullptr, L"Chrome_RenderWidgetHostHWND", nullptr);
+    return child ? (IsWindowVisible(child) ? "ready" : "hidden") : "unavailable";
+}
+
 static bool captureNativeEdit(Target& target) {
     DWORD_PTR result = 0;
     if (!SendMessageTimeoutW(target.focus, EM_GETSEL,
@@ -838,7 +847,12 @@ int main(int argc, char** argv) {
             const char* response = "unavailable";
             std::string detail;
             const bool beginStreaming = command == "capture-stream" || command.rfind("capture-stream ", 0) == 0;
-            if (command == "select" || command.rfind("select ", 0) == 0) {
+            if (command.rfind("overlay-input ", 0) == 0) {
+                const auto token = command.substr(14);
+                char* end = nullptr;
+                const auto handle = std::strtoull(token.c_str(), &end, 16);
+                if (handle && end && !*end) response = overlayInputState(reinterpret_cast<HWND>(static_cast<UINT_PTR>(handle)), appPid);
+            } else if (command == "select" || command.rfind("select ", 0) == 0) {
                 observation = {}; selection = {}; speechCapture = {}; saved = {}; watch.stop();
                 GUITHREADINFO initialInfo{};
                 const auto initial = foregroundTarget(appPid, initialInfo);
