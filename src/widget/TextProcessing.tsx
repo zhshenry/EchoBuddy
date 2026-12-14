@@ -17,22 +17,23 @@ export function TextProcessingOptions({ preferences, service, busy, compact = fa
     <p className="text-hint edit-task-hint">选中文字后，说出修改要求。<br />预览确认后替换选区。</p>
     {!service.configured && <p className="text-hint">{configure}</p>}
   </section>;
+  const description = preferences.textMode === 'original' ? '按识别原文写入'
+    : preferences.textMode === 'tidy' ? '停录后AI润色并写入，保留原意' : '停录后翻译为目标语言并写入';
   return <>
     <section className="settings-section text-processing-options" style={style}>
-      <div className="settings-inline-row">{!compact && <Heading><span className="text-processing-title">文字处理<span className="text-beta">beta</span></span></Heading>}
+      <div className="settings-inline-row"><Heading><span className="text-processing-title">文字处理{!compact && <span className="text-beta">beta</span>}</span></Heading>
         <div className="segmented-options text-mode-options" role="group" aria-label="文字处理">
           {modes.map(mode => <button type="button" key={mode} disabled={busy}
             aria-pressed={preferences.textMode === mode} onClick={() => void desktop.setTextMode(mode)}>{modeNames[mode]}</button>)}
         </div>
       </div>
-      {compact && preferences.textMode === 'tidy' && <p className="text-hint">{service.configured ? '停录后润色并写入，保留原意。' : configure}</p>}
+      {compact && <p className="text-hint">{preferences.textMode !== 'original' && !service.configured ? configure : description}</p>}
     </section>
     {preferences.textMode === 'translate' && <section className="settings-section text-translation-options" style={style}>
       <div className="settings-inline-row"><Heading>目标语言</Heading><select className="language-selector text-language" value={preferences.translationLanguage} disabled={busy}
         aria-label="目标语言" onChange={event => void desktop.setTranslationLanguage(event.currentTarget.value as TranslationLanguage)}>
         <option value="en">英语</option><option value="zh">简体中文</option>
       </select></div>
-      {compact && <p className="text-hint">{service.configured ? '停录后翻译并写入。' : configure}</p>}
     </section>}
   </>;
 }
@@ -84,9 +85,9 @@ export function ModelSettings({ service, busy }: { service: TextServiceState; bu
       <label>模型名称<input required disabled={locked} value={draft.model} placeholder="填写服务提供的模型名称"
         onChange={event => edit({ model: event.currentTarget.value })} /></label>
       <label>API 密钥{savedKey && !replacing
-        ? <span className="model-key-saved">已保存<button type="button" className="text-link" disabled={locked} onClick={() => { setReplacing(true); setStatus(null); }}>替换</button></span>
+        ? <span className="model-key-saved"><input type="text" aria-label="已保存的 API 密钥" value="********" readOnly disabled={locked} onFocus={() => { edit({ apiKey: '' }); setReplacing(true); }} /></span>
         : <input ref={keyInput} type="password" autoComplete="off" disabled={locked} value={draft.apiKey ?? ''}
-          placeholder={savedKey ? '已保存' : '服务需要认证时填写'}
+          placeholder={savedKey ? '输入新密钥，留空则保留原密钥' : '服务需要认证时填写'}
           onChange={event => edit({ apiKey: event.currentTarget.value, clearKey: false })} />}</label>
       {service.hasKey && <button type="button" className="text-link" disabled={locked} onClick={() => { edit({ apiKey: '', clearKey: !draft.clearKey }); setReplacing(false); }}>{draft.clearKey ? '撤销清除密钥' : '清除已保存的密钥'}</button>}
       {status && <p role="status" className={status.ok ? 'text-success' : 'text-error'}>{status.message}</p>}

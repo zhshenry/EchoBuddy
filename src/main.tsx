@@ -299,7 +299,8 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
             更多设置 <GearSix size={13} aria-hidden="true" />
           </button>
         </div>
-        <section className="settings-section">
+        <section className="settings-section settings-inline-row">
+          <h3>语音模式</h3>
           <RecordingOptions mode={mode} textMode={preferences.textMode} busy={busy} />
         </section>
         {meeting ? <section className="settings-section">
@@ -315,7 +316,6 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
             <div className="settings-inline-row">
               <h3>写入时机</h3><WriteOptions timing={preferences.writeTiming} busy={busy} />
             </div>
-            <p className="text-hint">按识别原文写入。</p>
           </section>}
         </>}
         <UpdateSettings update={update} blocked={updateBlocked} />

@@ -4,7 +4,7 @@
 .settings-inline-row .segmented-options.text-mode-options>button{min-width:0;padding-inline:3px}
 .text-processing-options .settings-inline-row{width:100%;justify-content:space-between}
 .text-translation-options .settings-inline-row>h2{margin:0}
-.inline-settings .text-processing-options .text-mode-options{width:100%;grid-template-columns:repeat(3,minmax(0,1fr))}
+.inline-settings .text-processing-options .text-mode-options{grid-template-columns:repeat(3,minmax(0,1fr))}
 .text-hint{font-size:var(--caption-size);line-height:1.6;color:var(--muted);margin:7px 0 0}
 .edit-task-hint{margin:0}
 .text-link{font:inherit;font-size:var(--caption-size);padding:0;border:0;background:transparent;color:var(--link);cursor:pointer}

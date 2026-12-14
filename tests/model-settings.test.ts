@@ -347,19 +347,66 @@ test('settings navigation puts AI 模型 after 语音 and moves the model form o
   } finally { await view.unmount(); }
 });
 
-test('a saved key shows 已保存 and 替换, and the secret is not rendered', async () => {
+test('a saved key is edited by focusing its masked field, and an empty edit keeps the saved key', async () => {
+  calls.tested.length = 0; calls.saved.length = 0;
   const saved = snapshot();
   saved.textService = service({ configured: true, hasKey: true, baseUrl: 'https://models.example/v1', model: 'ready-model', protocol: 'openai-completions' });
   const view = await mount(createElement(SettingsWindow, saved));
   try {
     await click(button('AI 模型'));
     assert.equal((document.querySelector('select[aria-label="接口协议"]') as HTMLSelectElement).value, 'openai-completions');
-    assert.match(document.querySelector('.model-key-saved')?.textContent ?? '', /已保存/);
-    assert.equal(button('替换').textContent, '替换');
+    const masked = document.querySelector<HTMLInputElement>('.model-key-saved input')!;
+    assert.ok(masked);
+    assert.equal(masked.value, '********');
+    assert.equal(masked.readOnly, true);
+    assert.equal(masked.getAttribute('aria-label'), '已保存的 API 密钥');
+    assert.equal([...document.querySelectorAll('button')].some(item => item.textContent === '替换'), false);
     assert.equal(document.body.textContent?.includes('secret'), false);
     assert.equal(document.querySelector('.model-settings input[type="password"]'), null);
-    await click(button('替换'));
-    assert.ok(document.querySelector('.model-settings input[type="password"]'));
+    await click(button('测试连接'));
+    await click(button('保存'));
+    assert.equal(calls.tested.at(-1)?.apiKey, '');
+    assert.equal(calls.saved.at(-1)?.apiKey, '');
+    assert.notEqual(calls.saved.at(-1)?.clearKey, true);
+    await act(async () => { document.querySelector<HTMLInputElement>('.model-key-saved input')?.focus(); });
+    let input = document.querySelector<HTMLInputElement>('.model-settings input[type="password"]')!;
+    assert.ok(input);
+    assert.equal(input.value, '');
+    assert.equal(document.activeElement, input);
+    assert.equal(input.placeholder, '输入新密钥，留空则保留原密钥');
+    await click(button('测试连接'));
+    await click(button('保存'));
+    assert.equal(calls.tested.at(-1)?.apiKey, '');
+    assert.equal(calls.saved.at(-1)?.apiKey, '');
+    assert.notEqual(calls.saved.at(-1)?.clearKey, true);
+    assert.equal(document.querySelector<HTMLInputElement>('.model-key-saved input')?.value, '********');
+    await act(async () => { document.querySelector<HTMLInputElement>('.model-key-saved input')?.focus(); });
+    input = document.querySelector<HTMLInputElement>('.model-settings input[type="password"]')!;
+    await act(async () => { fill(input, 'replacement-test-key'); });
+    await click(button('测试连接'));
+    await click(button('保存'));
+    assert.equal(calls.tested.at(-1)?.apiKey, 'replacement-test-key');
+    assert.equal(calls.saved.at(-1)?.apiKey, 'replacement-test-key');
+    assert.equal(document.querySelector<HTMLInputElement>('.model-key-saved input')?.value, '********');
+    assert.equal(document.body.textContent?.includes('replacement-test-key'), false);
+    await act(async () => { document.querySelector<HTMLInputElement>('.model-key-saved input')?.focus(); });
+    assert.equal(document.querySelector<HTMLInputElement>('.model-settings input[type="password"]')?.value, '');
+  } finally { await view.unmount(); }
+});
+
+test('clearing a saved key shows an empty field, and undo restores the mask without submitting it', async () => {
+  const view = await mount(createElement(SettingsWindow, snapshot('original', true)));
+  try {
+    await click(button('AI 模型'));
+    await click(button('清除已保存的密钥'));
+    assert.equal(document.querySelector('.model-key-saved input'), null);
+    assert.equal(document.querySelector<HTMLInputElement>('.model-settings input[type="password"]')?.value, '');
+    await click(button('撤销清除密钥'));
+    assert.equal(document.querySelector<HTMLInputElement>('.model-key-saved input')?.value, '********');
+    await click(button('清除已保存的密钥'));
+    await click(button('保存'));
+    assert.equal(calls.saved.at(-1)?.apiKey, '');
+    assert.equal(calls.saved.at(-1)?.clearKey, true);
   } finally { await view.unmount(); }
 });
 

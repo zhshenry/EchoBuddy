@@ -407,7 +407,7 @@ test('the approved task selector separates voice editing from the three dictatio
     const panel = settingsPanel()!;
     assert.deepEqual([...panel.querySelectorAll('.recording-mode-options label span')].map(item => item.textContent), ['听写', '会议', '改稿']);
     assert.deepEqual([...panel.querySelectorAll('.text-mode-options button')].map(item => item.textContent), ['原文', '润色', '翻译']);
-    assert.equal([...panel.querySelectorAll('h3')].some(item => /录音模式|功能模式|文字处理|输出内容/.test(item.textContent ?? '')), false);
+    assert.deepEqual([...panel.querySelectorAll('h3')].map(item => item.textContent), ['语音模式', '文字处理', '写入时机']);
     await click(panel.querySelector('input[value="edit"]')!);
     assert.deepEqual(calls.textModes, ['edit']);
     assert.deepEqual(calls.recordingModes, []);
@@ -421,11 +421,11 @@ test('the approved task selector separates voice editing from the three dictatio
 
 test('each task exposes only its relevant settings and preserves the original writing labels', async () => {
   const cases = [
-    { textMode: 'original', recordingMode: 'dictation', writing: true, translation: false, sources: false, outputs: true },
-    { textMode: 'tidy', recordingMode: 'dictation', writing: false, translation: false, sources: false, outputs: true },
-    { textMode: 'translate', recordingMode: 'dictation', writing: false, translation: true, sources: false, outputs: true },
-    { textMode: 'edit', recordingMode: 'dictation', writing: false, translation: false, sources: false, outputs: false },
-    { textMode: 'edit', recordingMode: 'meeting', writing: false, translation: false, sources: true, outputs: false },
+    { textMode: 'original', recordingMode: 'dictation', writing: true, translation: false, sources: false, outputs: true, description: '按识别原文写入' },
+    { textMode: 'tidy', recordingMode: 'dictation', writing: false, translation: false, sources: false, outputs: true, description: '停录后AI润色并写入，保留原意' },
+    { textMode: 'translate', recordingMode: 'dictation', writing: false, translation: true, sources: false, outputs: true, description: '停录后翻译为目标语言并写入' },
+    { textMode: 'edit', recordingMode: 'dictation', writing: false, translation: false, sources: false, outputs: false, description: null },
+    { textMode: 'edit', recordingMode: 'meeting', writing: false, translation: false, sources: true, outputs: false, description: null },
   ] as const;
   for (const item of cases) {
     resetCalls();
@@ -439,12 +439,15 @@ test('each task exposes only its relevant settings and preserves the original wr
       assert.equal(panel.querySelector('.text-language') !== null, item.translation, item.textMode);
       assert.equal(panel.querySelector('.meeting-source-options') !== null, item.sources, item.recordingMode);
       assert.equal(panel.querySelector('.text-mode-options') !== null, item.outputs, item.textMode);
+      const headings = [...panel.querySelectorAll('h3')].map(heading => heading.textContent);
+      assert.equal(headings.includes('语音模式'), true, item.recordingMode);
+      assert.equal(headings.includes('文字处理'), item.outputs, item.textMode);
       if (item.writing) {
         assert.equal(button('流式输入', panel).disabled, false);
         assert.equal(button('整句写入', panel).disabled, false);
       }
-      if (item.textMode === 'tidy') assert.match(panel.textContent ?? '', /停录后润色并写入，保留原意/);
-      if (item.translation) assert.match(panel.textContent ?? '', /停录后翻译并写入/);
+      assert.equal(panel.querySelector('.text-processing-options > .text-hint')?.textContent ?? null, item.description);
+      assert.equal(panel.querySelector('.text-translation-options > .text-hint'), null);
       if (item.sources) assert.match(panel.textContent ?? '', /录音保存在会议记录中/);
     } finally { await view.unmount(); }
   }
