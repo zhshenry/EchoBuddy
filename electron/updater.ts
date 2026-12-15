@@ -120,7 +120,7 @@ export class AppUpdates {
     if (!this.driver || this.installing || this.state.phase !== 'ready' || this.blocksInstall()) return false;
     this.installing = true;
     try {
-      this.driver.quitAndInstall(true, true);
+      this.driver.quitAndInstall(false, true);
       return true;
     } catch (error) {
       this.fail(error);

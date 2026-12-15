@@ -12,7 +12,7 @@ export const TEXT_PROTOCOL_LABELS: Readonly<Record<TextProtocol, string>> = {
   'openai-completions': 'OpenAI Completions',
   'anthropic-messages': 'Anthropic Messages',
 };
-export const MODEL_PAGE_DESCRIPTION = '用于整理、翻译和会议摘要，不用于语音识别。测试连接可能产生费用；录音留在本机。';
+export const MODEL_PAGE_DESCRIPTION = '用于整理、翻译、改稿和会议摘要，相关文字会发送到所选模型。语音在本机识别，录音留在本机；测试连接可能产生费用。';
 export const MODEL_PROMPT_TITLE = '尚未配置文字模型';
 export const MODEL_PROMPT_BODY = '「整理」和「翻译」需要先配置文字模型。本机原文听写可以继续使用，不依赖大模型。';
 export const MODEL_PROMPT_CONFIGURE = '去配置';

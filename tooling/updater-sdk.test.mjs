@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 const directory = mkdtempSync(join(tmpdir(), 'echobuddy-sdk-'));
 const bundle = join(directory, 'sdk.cjs');
 await build({ stdin: { contents: 'module.exports={NsisUpdater:require("electron-updater").NsisUpdater,ElectronHttpExecutor:require("electron-updater/out/electronHttpExecutor.js").ElectronHttpExecutor}', resolveDir: process.cwd() },
-  outfile: bundle, bundle: true, platform: 'node', format: 'cjs', external: ['electron'], plugins: [rcUpdaterPlugin], logLevel: 'silent' });
+  outfile: bundle, bundle: true, platform: 'node', format: 'cjs', external: ['electron'], define: { 'process.resourcesPath': JSON.stringify(join(directory, 'resources')) }, plugins: [rcUpdaterPlugin], logLevel: 'silent' });
 const originalLoad = Module._load;
 Module._load = function (name, ...args) { return name === 'electron' ? { autoUpdater: new EventEmitter() } : originalLoad.call(this, name, ...args); };
 const { NsisUpdater, ElectronHttpExecutor } = require(bundle);
@@ -36,8 +36,9 @@ for (const scenario of [
   { name: 'subscribed stable still receives formal release', allow: true, stable: '0.3.3', feed: ['0.3.3', '0.3.2-rc.2'], expected: '0.3.3' },
   { name: 'changed installer bytes cannot reach install', allow: true, feed: ['0.3.2-rc.1', '0.3.1'], expected: '0.3.2-rc.1', corrupt: true },
   { name: 'manual RC download with automatic updates disabled', automatic: false, allow: true, feed: ['0.3.2-rc.1', '0.3.1'], expected: '0.3.2-rc.1' },
+  { name: 'elevated installer shows progress and reopens the app', admin: true, feed: ['0.3.1'], expected: '0.3.1' },
 ]) test(`real NSIS SDK: ${scenario.name}`, { timeout: 15000 }, async t => {
-  const { current = '0.3.0', stable = '0.3.1', allow = false, automatic = true, feed, expected, corrupt = false } = scenario;
+  const { current = '0.3.0', stable = '0.3.1', allow = false, automatic = true, feed, expected, corrupt = false, admin = false } = scenario;
   const profile = mkdtempSync(join(directory, 'profile-'));
   mkdirSync(join(profile, 'data'));
   const config = join(profile, 'app-update.yml');
@@ -52,7 +53,7 @@ for (const scenario of [
       const version = /\/download\/v([^/]+)\//.exec(path)[1];
       if (!path.endsWith(version.includes('-rc.') ? '/rc.yml' : '/latest.yml')) { res.writeHead(404).end(); return; }
       const name = `EchoBuddy-Setup-${version}-x64.exe`;
-      res.end(`version: ${version}\nfiles:\n  - url: ${name}\n    sha512: ${sha512(bytes)}\n    size: ${bytes.length}\npath: ${name}\nsha512: ${sha512(bytes)}\n`);
+      res.end(`version: ${version}\nfiles:\n  - url: ${name}\n    sha512: ${sha512(bytes)}\n    size: ${bytes.length}\n    isAdminRightsRequired: ${admin}\npath: ${name}\nsha512: ${sha512(bytes)}\n`);
     } else if (path.endsWith(`/EchoBuddy-Setup-${expected}-x64.exe`)) { res.setHeader('content-length', bytes.length); res.end(corrupt ? Buffer.alloc(bytes.length, 74) : bytes); }
     else res.writeHead(404).end();
   });
@@ -66,6 +67,7 @@ for (const scenario of [
     addRedirectHandlers() {}
   }
   let installations = 0, quits = 0, quitHandlers = 0;
+  const handoffs = [];
   const errors = [];
   const driver = new NsisUpdater(null, { version: current, name: 'EchoBuddy', isPackaged: true, appUpdateConfigPath: config,
     userDataPath: join(profile, 'data'), baseCachePath: join(profile, 'cache'), whenReady: async () => {}, onQuit: () => { quitHandlers++; }, quit: () => { quits++; } });
@@ -73,7 +75,7 @@ for (const scenario of [
   driver.setFeedURL({ provider: 'github', owner: 'zhshenry', repo: 'EchoBuddy' });
   driver.logger = { info() {}, warn() {}, error() {}, debug() {} };
   driver.on('error', error => errors.push(String(error)));
-  driver.doInstall = () => { installations++; assert.equal(sha512(readFileSync(driver.installerPath)), sha512(bytes)); return true; };
+  driver.spawnLog = (file, args) => { installations++; handoffs.push({ file, args }); assert.equal(sha512(readFileSync(admin ? args[0] : file)), sha512(bytes)); return Promise.resolve(); };
   const updates = new AppUpdates(current, driver, () => {}, () => false, allow, automatic);
   if (!automatic) {
     await updates.checkAutomatically();
@@ -97,6 +99,8 @@ for (const scenario of [
     assert.equal(updates.install(), true);
     await delay(10);
     assert.equal(installations, 1);
+    assert.equal(handoffs[0].file, admin ? join(directory, 'resources', 'elevate.exe') : driver.installerPath);
+    assert.deepEqual(handoffs[0].args, [...(admin ? [driver.installerPath] : []), '--updated', '--force-run']);
     assert.equal(quits, 1);
   }
 });

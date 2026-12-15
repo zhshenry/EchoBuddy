@@ -107,7 +107,7 @@ export class VoiceEdit {
       this.requirements.push(instruction);
       this.set({ result: text, rounds: this.requirements.length, status: 'ready', message: this.source && Date.now() >= this.source.expires
         ? '原选区已过期，结果仍保留。请复制后手动替换，或重新选中文字开始改稿。' : this.source?.replaceable
-        ? '请核对结果后确认替换，或继续语音调整。' : '当前选区仅支持读取。请复制结果后手动替换，也可继续语音调整。' });
+        ? '' : '当前选区仅支持读取。请复制结果后手动替换，也可继续语音调整。' });
     } catch (error) {
       if (epoch !== this.epoch || this.job !== job) return;
       this.set({ status: this.state.result ? 'ready' : 'error', canRetry: true,

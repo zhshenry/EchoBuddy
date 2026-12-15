@@ -40,7 +40,7 @@ HTMLElement.prototype.getBoundingClientRect = function () {
 
 const editListeners = new Set<(state: VoiceEditState) => void>();
 const calls = { expand: 0, toggles: 0, settings: [] as SettingsPage[], panels: [] as boolean[], heights: [] as number[],
-  recordingModes: [] as RecordingMode[], textModes: [] as TextMode[] };
+  recordingModes: [] as RecordingMode[], textModes: [] as TextMode[], editActions: [] as string[] };
 
 function resetCalls() {
   calls.expand = 0;
@@ -50,6 +50,7 @@ function resetCalls() {
   calls.heights.length = 0;
   calls.recordingModes.length = 0;
   calls.textModes.length = 0;
+  calls.editActions.length = 0;
   editListeners.clear();
 }
 
@@ -57,7 +58,8 @@ function bridge(): DesktopBridge {
   const unsubscribe = () => {};
   return {
     edit: {
-      snapshot: async () => initialVoiceEdit, retry: async () => {}, cancel: async () => {}, apply: async () => {}, copy: async () => {}, end: async () => {},
+      snapshot: async () => initialVoiceEdit, retry: async () => { calls.editActions.push('retry'); }, cancel: async () => { calls.editActions.push('cancel'); },
+      apply: async () => { calls.editActions.push('apply'); }, copy: async original => { calls.editActions.push(original ? 'copy-original' : 'copy-result'); }, end: async () => {},
       onState: listener => { editListeners.add(listener); return () => editListeners.delete(listener); },
     },
     learning: {
@@ -500,8 +502,93 @@ test('an applied edit remains visible for copying while the microphone restores 
     assert.equal(document.querySelector('.voice-edit .edit-text')?.textContent, '修改后的正文。');
     assert.equal(button('复制结果').disabled, false);
     assert.equal(button('开始会议录音').disabled, false);
-    assert.equal(document.querySelector('.voice-edit .edit-message')?.textContent, '已替换原选区。');
+    assert.equal(document.querySelector('.voice-edit .edit-status')?.textContent, '已替换');
+    assert.equal(document.querySelector('.voice-edit .edit-message'), null);
     await click(button('结束本次改稿'));
     assert.equal(document.getElementById('transcript-panel')?.hasAttribute('inert'), true);
+  } finally { await view.unmount(); }
+});
+
+async function publishEdit(state: VoiceEditState) {
+  await act(async () => { editListeners.forEach(listener => listener(state)); });
+  await settle();
+}
+
+test('edit results collapse the original and instruction without changing the displayed draft', async () => {
+  resetCalls();
+  const view = await mount(snapshot({ dock: null, textMode: 'edit' }));
+  const ready = { ...initialVoiceEdit, status: 'ready' as const, original: '需要修改的原文', result: '修改后的正文', instruction: '简短一点', rounds: 1, canReplace: true, canContinue: true, reveal: 2 };
+  try {
+    await publishEdit(ready);
+    assert.equal(document.querySelector('.edit-heading strong')?.textContent, '改稿结果');
+    assert.equal(document.querySelector('.edit-status')?.textContent, '待替换');
+    assert.equal(document.querySelector('.edit-text')?.textContent, ready.result);
+    assert.equal(document.querySelector('.voice-edit [role="tablist"], .edit-rounds, .edit-instruction'), null);
+    assert.equal(document.querySelector('.edit-detail-content')?.hasAttribute('hidden'), true);
+    assert.equal(button('查看原文与要求').getAttribute('aria-expanded'), 'false');
+    assert.deepEqual([...document.querySelectorAll('.edit-actions button')].map(item => item.textContent), ['替换原文', '继续修改']);
+    assert.equal(document.querySelector('.edit-message'), null);
+
+    await click(button('查看原文与要求'));
+    const toggle = document.querySelector('.edit-details-toggle')!;
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(document.getElementById(toggle.getAttribute('aria-controls')!)?.hasAttribute('hidden'), false);
+    assert.deepEqual([...document.querySelectorAll('.edit-detail-content dd')].map(item => item.textContent), [ready.original, ready.instruction]);
+    assert.equal(document.querySelector('.edit-text')?.textContent, ready.result);
+    assert.deepEqual(calls.editActions, []);
+    await click(toggle);
+    assert.equal(document.querySelector('.edit-detail-content')?.hasAttribute('hidden'), true);
+
+    await click(button('查看原文与要求'));
+    await publishEdit({ ...ready, result: '第二版正文', instruction: '更正式', rounds: 2, reveal: 3 });
+    assert.equal(document.querySelector('.edit-detail-content')?.hasAttribute('hidden'), true);
+    assert.equal(document.querySelector('.edit-text')?.textContent, '第二版正文');
+    await click(button('查看原文与要求'));
+    assert.equal(document.querySelector('.edit-detail-content dd:last-child')?.textContent, '更正式');
+  } finally { await view.unmount(); }
+});
+
+test('the copy icon copies the result and the two primary edit actions keep their original handlers', async () => {
+  resetCalls();
+  const view = await mount(snapshot({ dock: null, textMode: 'edit' }));
+  try {
+    await publishEdit({ ...initialVoiceEdit, status: 'ready', original: '原文', result: '结果', rounds: 1, canReplace: true, canContinue: true, reveal: 2 });
+    const copy = button('复制结果');
+    assert.equal(copy.textContent, '');
+    assert.equal(copy.title, '复制结果');
+    await click(copy);
+    assert.deepEqual(calls.editActions, ['copy-result']);
+    await click(button('继续修改'));
+    assert.equal(calls.toggles, 1);
+    await click(button('替换原文'));
+    assert.deepEqual(calls.editActions, ['copy-result', 'apply']);
+    await publishEdit({ ...initialVoiceEdit, status: 'applying', original: '原文', result: '结果', reveal: 3 });
+    assert.equal(button('复制结果').disabled, true);
+    assert.equal(button('结束本次改稿').disabled, true);
+  } finally { await view.unmount(); }
+});
+
+test('copy-only, changed-selection and failed-generation notices remain visible in the simplified edit panel', async () => {
+  resetCalls();
+  const view = await mount(snapshot({ dock: null, textMode: 'edit' }));
+  const ready = { ...initialVoiceEdit, status: 'ready' as const, original: '原文', result: '保留的结果', rounds: 1, reveal: 2 };
+  try {
+    for (const message of ['当前选区仅支持读取，请复制后手动替换', '原选区已变化，未替换', '无法确认是否已替换，请先核对原文']) {
+      await publishEdit({ ...ready, status: message.startsWith('无法') ? 'uncertain' : 'ready', message });
+      assert.equal(document.querySelector('.edit-message')?.textContent, message);
+      assert.equal(document.querySelector('.edit-actions'), null);
+      assert.equal(button('复制结果').disabled, false);
+      await click(button('复制结果'));
+    }
+    assert.deepEqual(calls.editActions, ['copy-result', 'copy-result', 'copy-result']);
+    await publishEdit({ ...ready, canReplace: true, canContinue: true, canRetry: true, message: '网络失败，上一版结果已保留' });
+    assert.equal(document.querySelector('.edit-message')?.textContent, '网络失败，上一版结果已保留');
+    assert.equal(document.querySelector('.edit-text')?.textContent, ready.result);
+    await click(button('重试本次改稿'));
+    assert.equal(calls.editActions.at(-1), 'retry');
+    assert.deepEqual([...document.querySelectorAll('.edit-actions button')].map(item => item.textContent), ['替换原文', '继续修改']);
+    await publishEdit({ ...ready, status: 'generating' });
+    await click(button('取消生成'));
+    assert.equal(calls.editActions.at(-1), 'cancel');
   } finally { await view.unmount(); }
 });

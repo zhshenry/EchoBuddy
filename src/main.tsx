@@ -323,14 +323,13 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
     </PanelTransition>
     <PanelTransition id="transcript-panel" open={transcriptOpen}>
       <div className="panel transcript">
-        <div className="row">
-          <strong>{editTranscript ? '语音改稿' : '本次转写'}</strong>
-          <button type="button" className="transcript-clear" aria-label={editTranscript ? '结束本次改稿' : '清空本次转写'}
-            disabled={editTranscript ? edit.status === 'applying' : busy || writingPending || !hasTranscript} onClick={() => {
-              if (editTranscript) { void desktop.edit.end(); setPane(null); } else void desktop.clearTranscript();
-            }}>{editTranscript ? '结束' : '清空'}</button>
-        </div>
-        {editTranscript ? <VoiceEditPanel state={edit} liveInstruction={[...lines, draft].filter(Boolean).join(' ')} configured={textService.configured} /> : dictation.textResult ? <TextProcessingResult result={dictation.textResult} /> : <><div className="words" ref={liveText} role="log" aria-live="polite">
+        {!editTranscript && <div className="row">
+          <strong>本次转写</strong>
+          <button type="button" className="transcript-clear" aria-label="清空本次转写"
+            disabled={busy || writingPending || !hasTranscript} onClick={() => void desktop.clearTranscript()}>清空</button>
+        </div>}
+        {editTranscript ? <VoiceEditPanel state={edit} liveInstruction={[...lines, draft].filter(Boolean).join(' ')} configured={textService.configured}
+          onEnd={() => { void desktop.edit.end(); setPane(null); }} /> : dictation.textResult ? <TextProcessingResult result={dictation.textResult} /> : <><div className="words" ref={liveText} role="log" aria-live="polite">
           {pending ? <p>{pending}</p> : <>{lines.map((line, i) => <p key={i}>{line}</p>)}{draft && <p className="draft">{draft}</p>}</>}
           {!hasTranscript && <p className="empty">{busy ? '等待语音…' : '暂无转写内容'}</p>}
         </div>

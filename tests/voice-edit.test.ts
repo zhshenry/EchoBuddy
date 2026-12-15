@@ -24,6 +24,7 @@ function fixture(t: TestContext) {
 test('voice editing previews without writing and continues from the same captured source and previous draft', async t => {
   const f=fixture(t); await f.speak();
   assert.equal(f.calls.reads,1); assert.deepEqual(f.calls.writes,[]); assert.equal(f.editor.snapshot().canReplace,true);
+  assert.equal(f.editor.snapshot().message,'');
   f.output('周五测试通过后发布。'); await f.speak('强调测试必须通过');
   assert.equal(f.calls.reads,1); assert.equal(f.editor.snapshot().rounds,2);
   const payload=JSON.parse(f.calls.models[1][1].content);
