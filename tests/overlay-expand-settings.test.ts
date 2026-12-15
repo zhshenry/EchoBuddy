@@ -79,6 +79,11 @@ function bridge(): DesktopBridge {
     feedback: {
       prepare: () => { throw new Error('unused'); }, list: async () => [], remove: async () => {}, images: async () => [],
       send: async () => { throw new Error('unused'); }, delivery: async () => { throw new Error('unused'); }, setMode: async () => { throw new Error('unused'); },
+      chooseCli: async () => { throw new Error('unused'); }, resetCli: async () => { throw new Error('unused'); },
+      installCli: async () => { throw new Error('unused'); }, onCliInstallState: () => () => {},
+      checkLogin: async () => ({ phase: 'required', message: '请扫码。' }), login: async () => ({ phase: 'required', message: '请扫码。' }),
+      cancelLogin: async () => ({ phase: 'cancelled', message: '已结束。' }), openLoginUrl: async () => {},
+      openLoginTerminal: async () => ({ phase: 'external', message: '请在命令行中扫码。' }), onLoginState: () => () => {},
       copyWelink: async () => { throw new Error('unused'); }, refresh: async () => { throw new Error('unused'); }, export: async () => false, copy: async () => {},
     },
     snapshot: async () => snapshot(),

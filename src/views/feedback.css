@@ -8,6 +8,10 @@
 .feedback-panel label { display: block; margin-bottom: 8px; }
 .feedback-panel textarea { box-sizing: border-box; width: 100%; min-height: 112px; padding: 12px; resize: vertical; border: 1px solid var(--hairline, var(--line)); border-radius: var(--r-ctl, 8px); color: var(--ink); background: var(--settings-card-bg, var(--surface, white)); font: inherit; }
 .feedback-panel .feedback-muted { margin-top: 8px; }
+.feedback-panel .feedback-cli-path { margin-top: 6px; color: var(--ink-2, var(--muted)); font-size: var(--type-support); overflow-wrap: anywhere; }
+.feedback-cli-controls, .feedback-login-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.feedback-login { min-width: 0; margin-top: 12px; padding: 10px; border: 1px solid var(--hairline, var(--line)); border-radius: 8px; }
+.feedback-login-qr { display: block; width: min(100%, 280px); max-width: 100%; height: auto; margin-top: 8px; background: white; image-rendering: pixelated; }
 .feedback-network {
   position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
   min-width: 0; max-width: 100%; margin-top: 10px;

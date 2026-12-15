@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
-import { feedbackCanRefreshStatus, feedbackCapsuleState, feedbackStatus, feedbackSummary, feedbackMessageParts, type FeedbackAttachment, type FeedbackBridge, type FeedbackCapsuleState, type FeedbackChannel, type FeedbackDelivery, type FeedbackImageUpload, type FeedbackMode, type FeedbackRecord } from '../../shared/feedback';
+import { feedbackCanRefreshStatus, feedbackCapsuleState, feedbackStatus, feedbackSummary, feedbackMessageParts, type FeedbackAttachment, type FeedbackBridge, type FeedbackCapsuleState, type FeedbackChannel, type FeedbackDelivery, type FeedbackImageUpload, type FeedbackLoginState, type FeedbackMode, type FeedbackRecord } from '../../shared/feedback';
 import { describeFeedbackImage, feedbackClipboardImages, feedbackImageBytes, feedbackImageRejection, feedbackImageTransportNote, removeFeedbackImage, takeFeedbackImages, type FeedbackImageDraft } from '../../shared/feedback-images';
 
 function detectionClock(value?: string): string {
@@ -126,6 +126,9 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
   const [checking, setChecking] = useState(true);
   const [networkError, setNetworkError] = useState('');
   const networkRevision = useRef(0);
+  const loginRevision = useRef(0);
+  const loginRef = useRef<FeedbackLoginState | undefined>(undefined);
+  loginRef.current = delivery?.login;
   const gate = useRef(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -170,15 +173,42 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
   }, [api, preview?.payload.feedbackId, preview?.attachments]);
   async function checkDelivery(force = false) {
     const revision = ++networkRevision.current;
+    const authRevision = loginRevision.current;
     setChecking(true); setNetworkError('');
     try {
       const value = await api.delivery(force);
-      if (revision === networkRevision.current) setDelivery(value);
+      if (revision === networkRevision.current) setDelivery(current => ({ ...value, login: authRevision === loginRevision.current ? value.login ?? current?.login : current?.login }));
       return value;
     } catch {
       if (revision === networkRevision.current) setNetworkError('无法检测反馈通道，可重新检测或手动选择。');
     } finally { if (revision === networkRevision.current) setChecking(false); }
   }
+  useEffect(() => api.onCliInstallState(state => {
+    setDelivery(value => value ? { ...value, cliInstall: state } : value);
+    if (state.phase === 'done') void checkDelivery();
+  }), [api]);
+  async function loginAction(action: () => Promise<FeedbackLoginState>) {
+    const revision = loginRevision.current;
+    const state = await action();
+    if (alive.current && revision === loginRevision.current) setDelivery(value => value ? { ...value, login: state } : value);
+  }
+  useEffect(() => api.onLoginState(state => {
+    loginRevision.current++;
+    setDelivery(value => value ? { ...value, login: state } : value);
+  }), [api]);
+  useEffect(() => {
+    if (delivery?.channel !== 'welink' || !delivery.cliPath) return;
+    let active = true;
+    const revision = loginRevision.current;
+    void api.checkLogin().then(state => {
+      if (active && revision === loginRevision.current) setDelivery(value => value ? { ...value, login: state } : value);
+    })
+      .catch(() => { if (active) setError('无法检查 WeLink 登录状态，请重新检测。'); });
+    return () => { active = false; loginRevision.current++; };
+  }, [api, delivery?.cliPath, delivery?.channel]);
+  useEffect(() => () => {
+    if (['checking', 'requesting', 'waiting', 'scanned', 'verifying'].includes(loginRef.current?.phase ?? '')) void api.cancelLogin().catch(() => {});
+  }, [api]);
   useEffect(() => {
     const check = () => { void checkDelivery(); };
     check();
@@ -300,6 +330,12 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
     try { await action(); } catch (cause) { setError(cause instanceof Error ? cause.message : '操作未完成，请重试。'); }
     finally { gate.current = false; setBusy(false); }
   }
+  async function changeCli(automatic = false) {
+    await act(async () => {
+      const value = await (automatic ? api.resetCli() : api.chooseCli());
+      networkRevision.current++; setChecking(false); setNetworkError(''); setDelivery(value);
+    });
+  }
   function closeMore() {
     const menu = moreMenu.current;
     if (!menu || typeof menu.hidePopover !== 'function') return;
@@ -363,6 +399,9 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
     }
   }
   const pending = !!preview && (preview.status === 'local' || preview.status === 'pending');
+  const installing = !!delivery?.cliInstall && ['checking', 'downloading', 'verifying'].includes(delivery.cliInstall.phase);
+  const qrActive = ['requesting', 'waiting', 'scanned', 'verifying'].includes(delivery?.login?.phase ?? '');
+  const loggingIn = qrActive || delivery?.login?.phase === 'checking';
   const channel: FeedbackChannel | undefined = preview && preview.status !== 'local' ? 'online' : delivery?.channel;
   const handedOff = !!preview?.handoff && preview.handoff.state !== 'saved';
   const welink = channel === 'welink';
@@ -371,20 +410,49 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
   const routing = <div className="feedback-routing">
       <div className="feedback-route-controls">
         <label htmlFor={`${id}-mode`}>反馈方式</label>
-        <select id={`${id}-mode`} value={delivery?.mode ?? 'auto'} disabled={busy || !!preview && preview.status !== 'local'} onChange={event => {
+        <select id={`${id}-mode`} value={delivery?.mode ?? 'auto'} disabled={busy || installing || loggingIn || !!preview && preview.status !== 'local'} onChange={event => {
           const mode = event.target.value as FeedbackMode;
           networkRevision.current++; setChecking(false); setNetworkError('');
           void act(async () => { setDelivery(await api.setMode(mode)); });
         }}>
           <option value="auto">自动选择</option><option value="online">在线提交</option><option value="intranet">内网转交</option>
         </select>
-        <button type="button" disabled={checking || busy} onClick={() => void checkDelivery(true)}>{checking ? '检测中…' : '重新检测'}</button>
+        <button type="button" disabled={checking || busy || installing || loggingIn} onClick={() => void checkDelivery(true)}>{checking ? '检测中…' : '重新检测'}</button>
       </div>
       <FeedbackNetworkStatus checking={checking} error={networkError} delivery={delivery} />
       <p className="feedback-muted">{channel === 'online' ? '发送位置：在线反馈服务。提交后可查询处理状态。'
         : welink ? `发送位置：WeLink 维护人 ${delivery?.receiver}。发送摘要后，还需将完整反馈包交给维护人。`
         : '反馈会保存在本机。你可以手动选择反馈方式，或保存反馈包。'}</p>
-      {welink && !delivery?.cliAvailable && <p className="feedback-muted">未找到 WeLink 命令行工具，可在预览后复制摘要并打开 WeLink。</p>}
+      {welink && <div className="feedback-cli">
+        <p className="feedback-muted">{checking ? '正在查找 WeLink 命令行工具…' : delivery?.cliAvailable
+          ? '已找到 WeLink 命令行工具，发送前会检查登录状态。' : '未找到 WeLink 命令行工具，可选择工具，或在预览后复制摘要并打开 WeLink。'}</p>
+        {delivery?.cliPath && <p className="feedback-cli-path">{delivery.cliSelectedPath === delivery.cliPath ? '手动选择' : '自动找到'}：{delivery.cliPath}</p>}
+        {delivery?.cliSelectedPath && delivery.cliSelectedPath !== delivery.cliPath && <p className="feedback-muted">已保存的工具路径已失效。{delivery.cliAvailable ? '当前使用自动找到的工具。' : '请重新选择或恢复自动查找。'}</p>}
+        <div className="feedback-cli-controls">
+          {(!delivery?.cliAvailable || installing) && <button type="button" disabled={busy || checking || installing || loggingIn} onClick={() => void act(async () => {
+            const value = await api.installCli();
+            networkRevision.current++; setChecking(false); setNetworkError(''); setDelivery(value);
+            if (value.cliInstall?.phase === 'done') setNotice(value.cliInstall.message ?? 'WeLink 命令行工具已安装。');
+          })}>{installing ? '安装中…' : delivery?.cliInstall?.phase === 'error' ? '重试安装' : '一键安装工具'}</button>}
+          <button type="button" disabled={busy || checking || installing || loggingIn} onClick={() => void changeCli()}>{delivery?.cliSelectedPath ? '重新选择工具' : '选择命令行工具'}</button>
+          {delivery?.cliSelectedPath && <button type="button" disabled={busy || checking || installing || loggingIn} onClick={() => void changeCli(true)}>恢复自动查找</button>}
+        </div>
+        {!delivery?.cliAvailable && !installing && <p className="feedback-muted">一键安装需要连接公司内网或 VPN。</p>}
+        {installing && <p className="feedback-muted" role="status">{delivery?.cliInstall?.message || '正在安装 WeLink 命令行工具…'}</p>}
+        {!delivery?.cliAvailable && delivery?.cliInstall?.phase === 'error' && <p className="feedback-error" role="alert">{delivery.cliInstall.message}</p>}
+        {delivery?.cliAvailable && <div className="feedback-login" aria-label="WeLink 登录">
+          <p className={delivery.login?.phase === 'error' ? 'feedback-error' : 'feedback-muted'} role={delivery.login?.phase === 'error' ? 'alert' : 'status'}>{delivery.login?.message || '尚未检查 WeLink 命令行登录状态。'}</p>
+          {delivery.login?.qr && delivery.login.phase === 'waiting' && <img className="feedback-login-qr" src={delivery.login.qr} alt="WeLink 登录二维码，请用手机 WeLink 扫码" />}
+          {delivery.login?.phase !== 'ready' && <p className="feedback-muted">请先打开并登录本机 WeLink 桌面端，再用手机扫码确认。</p>}
+          <div className="feedback-login-controls">
+            {delivery.login?.phase !== 'ready' && <button type="button" disabled={busy || installing || delivery.login?.phase === 'checking'} onClick={() => void act(() => loginAction(() => api.login(qrActive || delivery.login?.phase === 'error')))}>{qrActive || delivery.login?.phase === 'error' ? '重新生成二维码' : '扫码登录'}</button>}
+            <button type="button" disabled={busy || installing} onClick={() => void act(() => loginAction(() => api.checkLogin()))}>检查登录状态</button>
+            {delivery.login?.url && <button type="button" disabled={busy || installing} onClick={() => void act(() => api.openLoginUrl())}>在浏览器中扫码</button>}
+            {delivery.login?.phase !== 'ready' && <button type="button" disabled={busy || installing} onClick={() => void act(() => loginAction(() => api.openLoginTerminal()))}>在命令行窗口中登录</button>}
+            {qrActive && <button type="button" onClick={() => void loginAction(() => api.cancelLogin()).catch(() => setError('未能结束本次登录，请稍后重试。'))}>结束本次扫码</button>}
+          </div>
+        </div>}
+      </div>}
     </div>;
   const attachments = <FeedbackAttachmentSection
     images={preview ? savedThumbs(preview.attachments ?? [], opened, preview.payload.feedbackId) : thumbsFrom(drafts)}
@@ -437,7 +505,7 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
       <div className="feedback-actions">
         <button type="button" disabled={busy} onClick={() => { setPreview(undefined); requestAnimationFrame(() => input.current?.focus()); }}>返回填写</button>
         <button type="button" className="feedback-more" popoverTarget={`${id}-more`} aria-haspopup="menu" disabled={busy || deleting || refreshing}>更多</button>
-        <button type="button" className="feedback-primary" disabled={busy || refreshing || checking || preview.status === 'failed' || preview.status === 'local' && !handedOff && (!channel || channel === 'unavailable' || welink && !delivery?.cliAvailable)} onClick={() => void act(async () => {
+        <button type="button" className="feedback-primary" disabled={busy || refreshing || checking || installing || loggingIn || preview.status === 'failed' || preview.status === 'local' && !handedOff && (!channel || channel === 'unavailable' || welink && (!delivery?.cliAvailable || delivery.login?.phase !== 'ready'))} onClick={() => void act(async () => {
           try { await update(await (uploadImages || pending && !handedOff ? api.send(preview.payload.feedbackId, channel!) : api.refresh(preview.payload.feedbackId))); }
           finally { await checkDelivery(); }
         })}>

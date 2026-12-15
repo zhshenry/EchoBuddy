@@ -1,7 +1,7 @@
 {
   "name": "echobuddy",
   "productName": "EchoBuddy",
-  "version": "0.4.2-rc.1",
+  "version": "0.4.2-rc.2",
   "private": true,
   "description": "Windows 离线桌面听写",
   "author": "zhshenry",
@@ -45,7 +45,7 @@
     "directories": { "output": "release/build" },
     "artifactName": "EchoBuddy-Setup-${version}-${arch}.${ext}",
     "publish": { "provider": "github", "owner": "zhshenry", "repo": "EchoBuddy" },
-    "files": ["dist/**", "dist-electron/**", "assets/icon.ico", "assets/tray.png", "assets/licenses/pinyin-pro.txt", "package.json"],
+    "files": ["dist/**", "dist-electron/**", "assets/icon.ico", "assets/tray.png", "assets/licenses/pinyin-pro.txt", "assets/licenses/ai-hub-huawei.txt", "package.json"],
     "extraResources": [
       { "from": "vendor/speech", "to": "speech" },
       { "from": "dist-native/echo-input.exe", "to": "echo-input.exe" },

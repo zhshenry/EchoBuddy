@@ -1,15 +1,7 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { feedbackMessageParts } from '../shared/feedback';
 
-export function resolveFeedbackCli(roots: string[], env = process.env): string | undefined {
-  const paths = [...roots.map(root => join(root, 'welink', 'welink-cli.exe')),
-    String.raw`C:\Program Files\WeClaw Desktop\resources\bundled\opencode\welink-cli.exe`,
-    ...(env.PATH ?? env.Path ?? '').split(delimiter).filter(Boolean).map(root => join(root.replace(/^"|"$/g, ''), 'welink-cli.exe'))];
-  return paths.find(path => existsSync(path));
-}
 type CommandResult = { code: number | string | null; stdout: string; stderr: string };
 type Runner = (exe: string, args: string[], timeout: number) => Promise<CommandResult>;
 const run: Runner = (exe, args, timeout) => new Promise(resolve => {
@@ -17,19 +9,29 @@ const run: Runner = (exe, args, timeout) => new Promise(resolve => {
     resolve({ code: error?.code ?? (error ? null : 0), stdout: String(stdout), stderr: String(stderr) }));
 });
 export type WelinkResult = { state: 'sent' | 'failed' | 'unknown'; error?: string; sentParts?: number; totalParts?: number };
+export type WelinkAuth = { state: 'ready' | 'required' | 'desktop' | 'missing'; message: string };
 export class FeedbackWelink {
   constructor(private readonly executable: () => string | undefined, private readonly runner: Runner = run) {}
   available(): boolean { return !!this.executable(); }
-  async check(): Promise<string | undefined> {
-    const exe = this.executable();
-    if (!exe) return '未找到 WeLink 命令行工具。可复制摘要并打开 WeLink，将反馈包交给维护人。';
+  async auth(exe = this.executable()): Promise<WelinkAuth> {
+    if (!exe) return { state: 'missing', message: '未找到 WeLink 命令行工具。可复制摘要并打开 WeLink，将反馈包交给维护人。' };
     try {
       const result = await this.runner(exe, ['auth', 'status'], 10000);
-      const raw = stripVTControlCharacters(result.stdout);
-      if (result.code === 0 && !/cannot connect to WeLink PC/i.test(raw) &&
-        (/^[ \t]*User Token:[ \t]*valid\b/im.test(raw) || /^[ \t]*Refresh Token:[ \t]*valid\b/im.test(raw) || /^[ \t]*Status:[ \t]*authenticated\b/im.test(raw))) return;
+      const raw = stripVTControlCharacters(result.stdout + '\n' + result.stderr);
+      if (/cannot connect to WeLink PC|WeLink PC (?:not running|verification timeout)|WebSocket Connect Timeout/i.test(raw))
+        return { state: 'desktop', message: '请先打开并登录本机 WeLink 桌面端，再重新检测或扫码。' };
+      const token = raw.match(/^[ \t]*User Token:[ \t]*([^\r\n]*)/im)?.[1];
+      const refresh = /^[ \t]*Refresh Token:[ \t]*valid\b/im.test(raw);
+      if (result.code === 0 && !/^[ \t]*Status:[ \t]*not authenticated\b/im.test(raw) &&
+        (token !== undefined ? /^valid\b/i.test(token) || /^expired\b/i.test(token) && refresh
+          : refresh || /^[ \t]*Status:[ \t]*authenticated\b/im.test(raw)))
+        return { state: 'ready', message: refresh && !/^valid\b/i.test(token ?? '') ? '已有可续期的 WeLink 登录，发送时由命令行自动续期。' : 'WeLink 命令行已登录。' };
     } catch { /* Do not expose CLI output, which may contain account credentials. */ }
-    return 'WeLink 命令行尚未登录或客户端不可用。请先登录，或复制摘要后手动发送。';
+    return { state: 'required', message: 'WeLink 命令行尚未登录或登录状态未确认。可扫码登录，或复制摘要后手动发送。' };
+  }
+  async check(): Promise<string | undefined> {
+    const status = await this.auth();
+    return status.state === 'ready' ? undefined : status.message;
   }
   async send(receiver: string, summary: string): Promise<WelinkResult> {
     const exe = this.executable();

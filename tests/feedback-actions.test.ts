@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Window } from 'happy-dom';
 import { FeedbackService } from '../electron/feedback-service';
-import { feedbackStatus, type FeedbackBridge, type FeedbackDelivery, type FeedbackRecord } from '../shared/feedback';
+import { feedbackStatus, type FeedbackBridge, type FeedbackCliInstallState, type FeedbackDelivery, type FeedbackLoginState, type FeedbackRecord } from '../shared/feedback';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 const dom = new Window({ url: 'https://echobuddy.local/settings' });
@@ -32,6 +32,11 @@ function bridge(service: FeedbackService, delivery: FeedbackDelivery, extra: Par
     images: async id => service.images(id),
     delivery: async () => delivery,
     setMode: async () => delivery,
+    chooseCli: async () => delivery, resetCli: async () => delivery,
+    installCli: async () => delivery, onCliInstallState: () => () => {},
+    checkLogin: async () => ({ phase: 'ready', message: 'WeLink 命令行已登录。' }), login: async () => ({ phase: 'required', message: '请扫码。' }),
+    cancelLogin: async () => ({ phase: 'cancelled', message: '已结束。' }), openLoginUrl: async () => {},
+    openLoginTerminal: async () => ({ phase: 'external', message: '请在命令行中扫码。' }), onLoginState: () => () => {},
     send: async () => { throw new Error('unused'); },
     refresh: async () => { throw new Error('unused'); },
     export: async () => false,
@@ -176,6 +181,196 @@ test('WeLink summary stays in the more menu when that handoff is available', asy
     assert.equal(opened, true);
     assert.equal(service.list()[0]?.status, 'local');
   } finally { await view.unmount(); }
+});
+
+test('WeLink CLI selection, cancellation and reset update the preview without sending or accepting stale checks', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'feedback-cli-actions-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const service = new FeedbackService(directory, 'echobuddy', 'test', async () => { throw new Error('must not send'); });
+  service.prepare('选择命令行工具', 'settings-feedback');
+  const path = String.raw`D:\Softwares\UniAssistant\resources\bundled\opencode\welink-cli.exe`;
+  const selected = { ...welink, cliAvailable: true, cliPath: path, cliSelectedPath: path };
+  let choices = 0, resets = 0, reads = 0, sends = 0;
+  let stale!: (value: FeedbackDelivery) => void;
+  const view = await mount(bridge(service, welink, {
+    delivery: async () => ++reads === 1 ? welink : new Promise<FeedbackDelivery>(resolve => { stale = resolve; }),
+    chooseCli: async () => {
+      if (++choices === 1) return welink; // Native dialog cancelled.
+      window.dispatchEvent(new Event('focus'));
+      return selected;
+    },
+    resetCli: async () => { resets++; return welink; },
+    send: async () => { sends++; throw new Error('must not send'); },
+  }));
+  try {
+    await openRecord('选择命令行工具');
+    assert.equal(button('确认发送摘要').disabled, true);
+    await click(button('选择命令行工具'));
+    assert.equal(button('确认发送摘要').disabled, true);
+    await click(button('选择命令行工具'));
+    assert.match(document.body.textContent ?? '', /已找到 WeLink 命令行工具，发送前会检查登录状态/);
+    assert.equal(document.querySelector('.feedback-cli-path')?.textContent, `手动选择：${path}`);
+    assert.equal(button('确认发送摘要').disabled, false);
+    await act(async () => { stale(welink); });
+    await settle();
+    assert.equal(button('确认发送摘要').disabled, false);
+    await click(button('恢复自动查找'));
+    assert.equal(button('确认发送摘要').disabled, true);
+    assert.equal(document.querySelector('.feedback-cli-path'), null);
+    assert.equal(resets, 1); assert.equal(sends, 0);
+    assert.equal(service.list()[0].status, 'local');
+  } finally { await view.unmount(); }
+});
+
+test('a stale saved CLI path explains automatic fallback and rejected selections leave the current tool usable', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'feedback-cli-stale-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const service = new FeedbackService(directory, 'echobuddy', 'test', async () => { throw new Error('must not send'); });
+  const automatic = { ...welink, cliAvailable: true, cliPath: String.raw`E:\WeClaw Desktop\resources\bundled\opencode\welink-cli.exe`,
+    cliSelectedPath: String.raw`D:\Removed\welink-cli.exe` };
+  const view = await mount(bridge(service, automatic, {
+    chooseCli: async () => { throw new Error('请选择存在的 welink-cli.exe 文件。'); },
+  }));
+  try {
+    assert.match(document.body.textContent ?? '', /已保存的工具路径已失效。当前使用自动找到的工具/);
+    assert.match(document.querySelector('.feedback-cli-path')?.textContent ?? '', /^自动找到/);
+    await click(button('重新选择工具'));
+    assert.match(document.body.textContent ?? '', /请选择存在的 welink-cli.exe 文件/);
+    assert.match(document.querySelector('.feedback-cli-path')?.textContent ?? '', /^自动找到/);
+  } finally { await view.unmount(); }
+});
+
+test('one-click installation shows live progress and enables a local preview without logging in or sending', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'feedback-install-actions-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const service = new FeedbackService(directory, 'echobuddy', 'test', async () => { throw new Error('must not send'); });
+  service.prepare('安装工具测试', 'settings-feedback');
+  let current: FeedbackDelivery = welink, installs = 0, sends = 0, unsubscribed = false;
+  let notify!: (state: FeedbackCliInstallState) => void;
+  let finish!: (value: FeedbackDelivery) => void;
+  const view = await mount(bridge(service, welink, {
+    delivery: async () => current,
+    onCliInstallState: callback => { notify = callback; return () => { unsubscribed = true; }; },
+    installCli: () => {
+      installs++; notify({ phase: 'checking', message: '正在查询版本…' });
+      return new Promise(resolve => { finish = resolve; });
+    },
+    send: async () => { sends++; throw new Error('must not send'); },
+  }));
+  try {
+    await openRecord('安装工具测试');
+    assert.equal(button('确认发送摘要').disabled, true);
+    assert.match(document.body.textContent ?? '', /一键安装需要连接公司内网或 VPN/);
+    await click(button('一键安装工具'));
+    assert.equal(button('安装中…').disabled, true);
+    assert.equal(button('选择命令行工具').disabled, true);
+    await act(async () => { notify({ phase: 'downloading', message: '正在下载工具 1.0.20…', version: '1.0.20' }); });
+    assert.match(document.querySelector('.feedback-cli [role="status"]')?.textContent ?? '', /正在下载工具/);
+    await act(async () => {
+      const state = { phase: 'done' as const, message: '工具 1.0.20 已安装。', version: '1.0.20' };
+      current = { ...welink, cliAvailable: true, cliPath: String.raw`C:\UserData\tools\welink\welink-cli.exe`, cliInstall: state };
+      notify(state); finish(current);
+    });
+    await waitFor(() => !button('确认发送摘要').disabled);
+    assert.match(document.body.textContent ?? '', /发送前会检查登录状态/);
+    assert.equal(labels('.feedback-cli-controls button').includes('一键安装工具'), false);
+    assert.equal(installs, 1); assert.equal(sends, 0);
+    assert.equal(service.list()[0].status, 'local'); assert.equal(service.list()[0].handoff, undefined);
+  } finally { await view.unmount(); }
+  assert.equal(unsubscribed, true);
+});
+
+test('installation failure remains actionable and retry uses the same installation entry', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'feedback-install-retry-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const service = new FeedbackService(directory, 'echobuddy', 'test', async () => { throw new Error('must not send'); });
+  let current: FeedbackDelivery = welink, calls = 0;
+  const view = await mount(bridge(service, welink, {
+    delivery: async () => current,
+    installCli: async () => {
+      calls++;
+      current = calls === 1 ? { ...welink, cliInstall: { phase: 'error', message: '无法连接公司软件源，请连接公司内网或 VPN 后重试。' } }
+        : { ...welink, cliAvailable: true, cliPath: String.raw`C:\UserData\tools\welink\welink-cli.exe`, cliInstall: { phase: 'done', message: '工具已安装。' } };
+      return current;
+    },
+  }));
+  try {
+    await click(button('一键安装工具'));
+    assert.match(document.querySelector('.feedback-cli [role="alert"]')?.textContent ?? '', /公司软件源/);
+    assert.equal(button('重试安装').disabled, false);
+    assert.equal(button('选择命令行工具').disabled, false);
+    await click(button('重试安装'));
+    assert.equal(document.querySelector('.feedback-cli [role="alert"]'), null);
+    assert.match(document.body.textContent ?? '', /已找到 WeLink 命令行工具/);
+    assert.equal(calls, 2);
+  } finally { await view.unmount(); }
+});
+
+test('QR login updates in place, stale results cannot hide success, and only explicit send delivers the preview', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'feedback-qr-actions-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const service = new FeedbackService(directory, 'echobuddy', 'test', async () => { throw new Error('must not upload'); });
+  const record = service.prepare('扫码后再确认发送', 'settings-feedback');
+  const delivery = { ...welink, cliAvailable: true, cliPath: 'fixture.exe' };
+  let state: FeedbackLoginState = { phase: 'required', message: '尚未登录，请扫码。' };
+  let notify!: (value: FeedbackLoginState) => void, scans = 0, sends = 0, unsubscribed = false;
+  let finishLogin!: (value: FeedbackLoginState) => void;
+  const api = bridge(service, delivery, {
+    delivery: async () => ({ ...delivery, login: state }),
+    checkLogin: async () => state,
+    onLoginState: callback => { notify = callback; return () => { unsubscribed = true; }; },
+    login: () => {
+      scans++;
+      state = { phase: 'waiting', message: '请用手机 WeLink 扫码。', qr: 'data:image/svg+xml;base64,PHN2Zy8+' };
+      notify(state); return new Promise(resolve => { finishLogin = resolve; });
+    },
+    send: async id => { sends++; return service.list().find(item => item.payload.feedbackId === id)!; },
+  });
+  const view = await mount(api);
+  try {
+    await openRecord('扫码后再确认发送');
+    assert.equal(button('确认发送摘要').disabled, true);
+    await click(button('扫码登录'));
+    assert.ok(document.querySelector('.feedback-login-qr'));
+    assert.equal((document.querySelector('.feedback-preview .feedback-primary') as HTMLButtonElement).disabled, true); assert.equal(sends, 0);
+    assert.equal(button('选择命令行工具').disabled, true);
+    await act(async () => { state = { phase: 'scanned', message: '已扫码，请在手机上确认。' }; notify(state); });
+    assert.equal(document.querySelector('.feedback-login-qr'), null);
+    assert.equal((document.querySelector('.feedback-preview .feedback-primary') as HTMLButtonElement).disabled, true);
+    await act(async () => {
+      state = { phase: 'ready', message: 'WeLink 命令行已登录。' }; notify(state);
+      finishLogin({ phase: 'waiting', message: '过时的等待扫码状态。' });
+    });
+    assert.equal(button('确认发送摘要').disabled, false); assert.equal(sends, 0);
+    assert.equal(scans, 1); assert.equal(service.list()[0].handoff, undefined);
+    await click(button('确认发送摘要'));
+    assert.equal(sends, 1); assert.equal(service.list()[0].payload.feedbackId, record.payload.feedbackId);
+  } finally { await view.unmount(); }
+  assert.equal(unsubscribed, true);
+});
+
+test('QR failure keeps retry and browser/terminal fallbacks usable; closing the page cancels only its active scan', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'feedback-qr-fallback-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const service = new FeedbackService(directory, 'echobuddy', 'test', async () => { throw new Error('must not send'); });
+  const delivery = { ...welink, cliAvailable: true, cliPath: 'fixture.exe' };
+  let state: FeedbackLoginState = { phase: 'required', message: '请扫码。' }, links = 0, terminals = 0, cancels = 0;
+  const view = await mount(bridge(service, delivery, {
+    checkLogin: async () => state,
+    login: async () => { state = { phase: 'waiting', message: '请打开登录页。', url: 'https://scan.example.test' }; return state; },
+    openLoginUrl: async () => { links++; },
+    openLoginTerminal: async () => { terminals++; state = { phase: 'external', message: '在命令行中扫码。' }; return state; },
+    cancelLogin: async () => { cancels++; return { phase: 'cancelled', message: '已结束。' }; },
+  }));
+  try {
+    await click(button('扫码登录'));
+    await click(button('在浏览器中扫码')); assert.equal(links, 1);
+    await click(button('在命令行窗口中登录')); assert.equal(terminals, 1);
+    assert.match(document.body.textContent ?? '', /在命令行中扫码/);
+    await click(button('扫码登录'));
+    assert.ok(button('结束本次扫码'));
+  } finally { await view.unmount(); }
+  assert.equal(cancels, 1);
 });
 
 test('refresh status queries submitted records once and leaves unsent local records unchanged', async t => {

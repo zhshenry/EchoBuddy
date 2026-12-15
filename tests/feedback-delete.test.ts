@@ -29,6 +29,11 @@ function bridge(service: FeedbackService, remove: (id: string) => Promise<void> 
     list: async () => service.list(),
     remove, images: async id => service.images(id),
     delivery: async () => delivery, setMode: async () => delivery,
+    chooseCli: async () => delivery, resetCli: async () => delivery,
+    installCli: async () => delivery, onCliInstallState: () => () => {},
+    checkLogin: async () => ({ phase: 'required', message: '请扫码。' }), login: async () => ({ phase: 'required', message: '请扫码。' }),
+    cancelLogin: async () => ({ phase: 'cancelled', message: '已结束。' }), openLoginUrl: async () => {},
+    openLoginTerminal: async () => ({ phase: 'external', message: '请在命令行中扫码。' }), onLoginState: () => () => {},
     send: async () => { throw new Error('unused'); }, refresh: async () => { throw new Error('unused'); },
     export: async () => false, copy: async () => {}, copyWelink: async () => { throw new Error('unused'); },
   };
