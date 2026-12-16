@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { ArrowClockwise, ArrowRight, ChatCircleDots, CloudArrowUp, DownloadSimple, FloppyDisk, ImageSquare, ShieldCheck } from '@phosphor-icons/react';
 import { feedbackCanRefreshStatus, feedbackCapsuleState, feedbackStatus, feedbackSummary, feedbackMessageParts, type FeedbackAttachment, type FeedbackBridge, type FeedbackCapsuleState, type FeedbackChannel, type FeedbackDelivery, type FeedbackImageUpload, type FeedbackLoginState, type FeedbackMode, type FeedbackRecord } from '../../shared/feedback';
 import { describeFeedbackImage, feedbackClipboardImages, feedbackImageBytes, feedbackImageRejection, feedbackImageTransportNote, removeFeedbackImage, takeFeedbackImages, type FeedbackImageDraft } from '../../shared/feedback-images';
 
@@ -47,10 +48,12 @@ export function FeedbackAttachmentSection({ images, error = '', notice = '', can
   onAdd?: () => void;
   onRemove?: (key: string) => void;
 }) {
-  return <div className="feedback-attachments">
+  return <div className="feedback-attachments" role="group" aria-label="图片附件">
     <div className="feedback-attachment-head">
-      <span>图片附件（可选，最多 5 张）</span>
-      {canEdit && <button type="button" disabled={disabled} onClick={onAdd}>添加图片</button>}
+      {canEdit ? <>
+        <button type="button" disabled={disabled} onClick={onAdd}><ImageSquare size={17} aria-hidden />添加图片</button>
+        <small>可选，支持粘贴，最多 5 张</small>
+      </> : <span>图片附件（{images.length} 张）</span>}
     </div>
     {!!images.length && <div className="feedback-thumbs">
       {images.map(image => <figure className="feedback-thumb" key={image.key}>
@@ -60,7 +63,6 @@ export function FeedbackAttachmentSection({ images, error = '', notice = '', can
       </figure>)}
     </div>}
     {!!images.length && <p className="feedback-muted feedback-attachment-files">图片 {images.length} 张：{images.map(image => image.name).join('、')}</p>}
-    {canEdit && <p className="feedback-muted">可点击添加，或在此页粘贴图片。图片由你选择后才会附带。</p>}
     {error && <p role="alert" className="feedback-error">{error}</p>}
     {notice && <p className="feedback-image-note" role="status">{notice}</p>}
   </div>;
@@ -211,12 +213,13 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
   }, [api]);
   useEffect(() => {
     const check = () => { void checkDelivery(); };
+    const recheck = () => { void checkDelivery(true); };
     check();
     const timer = window.setInterval(check, 30000);
-    window.addEventListener('online', check); window.addEventListener('offline', check); window.addEventListener('focus', check);
+    window.addEventListener('online', recheck); window.addEventListener('offline', recheck); window.addEventListener('focus', check);
     return () => {
       networkRevision.current++; window.clearInterval(timer);
-      window.removeEventListener('online', check); window.removeEventListener('offline', check); window.removeEventListener('focus', check);
+      window.removeEventListener('online', recheck); window.removeEventListener('offline', recheck); window.removeEventListener('focus', check);
     };
   }, [api]);
   useEffect(() => { if (preview) previewTitle.current?.focus(); }, [preview?.payload.feedbackId]);
@@ -417,42 +420,56 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
         }}>
           <option value="auto">自动选择</option><option value="online">在线提交</option><option value="intranet">内网转交</option>
         </select>
-        <button type="button" disabled={checking || busy || installing || loggingIn} onClick={() => void checkDelivery(true)}>{checking ? '检测中…' : '重新检测'}</button>
-      </div>
-      <FeedbackNetworkStatus checking={checking} error={networkError} delivery={delivery} />
-      <p className="feedback-muted">{channel === 'online' ? '发送位置：在线反馈服务。提交后可查询处理状态。'
-        : welink ? `发送位置：WeLink 维护人 ${delivery?.receiver}。发送摘要后，还需将完整反馈包交给维护人。`
-        : '反馈会保存在本机。你可以手动选择反馈方式，或保存反馈包。'}</p>
-      {welink && <div className="feedback-cli">
-        <p className="feedback-muted">{checking ? '正在查找 WeLink 命令行工具…' : delivery?.cliAvailable
-          ? '已找到 WeLink 命令行工具，发送前会检查登录状态。' : '未找到 WeLink 命令行工具，可选择工具，或在预览后复制摘要并打开 WeLink。'}</p>
-        {delivery?.cliPath && <p className="feedback-cli-path">{delivery.cliSelectedPath === delivery.cliPath ? '手动选择' : '自动找到'}：{delivery.cliPath}</p>}
-        {delivery?.cliSelectedPath && delivery.cliSelectedPath !== delivery.cliPath && <p className="feedback-muted">已保存的工具路径已失效。{delivery.cliAvailable ? '当前使用自动找到的工具。' : '请重新选择或恢复自动查找。'}</p>}
-        <div className="feedback-cli-controls">
-          {(!delivery?.cliAvailable || installing) && <button type="button" disabled={busy || checking || installing || loggingIn} onClick={() => void act(async () => {
-            const value = await api.installCli();
-            networkRevision.current++; setChecking(false); setNetworkError(''); setDelivery(value);
-            if (value.cliInstall?.phase === 'done') setNotice(value.cliInstall.message ?? 'WeLink 命令行工具已安装。');
-          })}>{installing ? '安装中…' : delivery?.cliInstall?.phase === 'error' ? '重试安装' : '一键安装工具'}</button>}
-          <button type="button" disabled={busy || checking || installing || loggingIn} onClick={() => void changeCli()}>{delivery?.cliSelectedPath ? '重新选择工具' : '选择命令行工具'}</button>
-          {delivery?.cliSelectedPath && <button type="button" disabled={busy || checking || installing || loggingIn} onClick={() => void changeCli(true)}>恢复自动查找</button>}
+        <div className="feedback-detection">
+          <FeedbackNetworkStatus checking={checking} error={networkError} delivery={delivery} />
+          <button type="button" disabled={checking || busy || installing || loggingIn} onClick={() => void checkDelivery(true)}>
+            <ArrowClockwise size={15} aria-hidden />{checking ? '检测中…' : '重新检测'}
+          </button>
         </div>
-        {!delivery?.cliAvailable && !installing && <p className="feedback-muted">一键安装需要连接公司内网或 VPN。</p>}
-        {installing && <p className="feedback-muted" role="status">{delivery?.cliInstall?.message || '正在安装 WeLink 命令行工具…'}</p>}
-        {!delivery?.cliAvailable && delivery?.cliInstall?.phase === 'error' && <p className="feedback-error" role="alert">{delivery.cliInstall.message}</p>}
-        {delivery?.cliAvailable && <div className="feedback-login" aria-label="WeLink 登录">
-          <p className={delivery.login?.phase === 'error' ? 'feedback-error' : 'feedback-muted'} role={delivery.login?.phase === 'error' ? 'alert' : 'status'}>{delivery.login?.message || '尚未检查 WeLink 命令行登录状态。'}</p>
-          {delivery.login?.qr && delivery.login.phase === 'waiting' && <img className="feedback-login-qr" src={delivery.login.qr} alt="WeLink 登录二维码，请用手机 WeLink 扫码" />}
-          {delivery.login?.phase !== 'ready' && <p className="feedback-muted">请先打开并登录本机 WeLink 桌面端，再用手机扫码确认。</p>}
-          <div className="feedback-login-controls">
-            {delivery.login?.phase !== 'ready' && <button type="button" disabled={busy || installing || delivery.login?.phase === 'checking'} onClick={() => void act(() => loginAction(() => api.login(qrActive || delivery.login?.phase === 'error')))}>{qrActive || delivery.login?.phase === 'error' ? '重新生成二维码' : '扫码登录'}</button>}
-            <button type="button" disabled={busy || installing} onClick={() => void act(() => loginAction(() => api.checkLogin()))}>检查登录状态</button>
-            {delivery.login?.url && <button type="button" disabled={busy || installing} onClick={() => void act(() => api.openLoginUrl())}>在浏览器中扫码</button>}
-            {delivery.login?.phase !== 'ready' && <button type="button" disabled={busy || installing} onClick={() => void act(() => loginAction(() => api.openLoginTerminal()))}>在命令行窗口中登录</button>}
-            {qrActive && <button type="button" onClick={() => void loginAction(() => api.cancelLogin()).catch(() => setError('未能结束本次登录，请稍后重试。'))}>结束本次扫码</button>}
+      </div>
+      <div className="feedback-destination">
+        <div className="feedback-recipient">
+          {welink ? <ChatCircleDots size={22} aria-hidden /> : channel === 'online' ? <CloudArrowUp size={22} aria-hidden /> : <FloppyDisk size={22} aria-hidden />}
+          <div>
+            <strong>{welink ? `WeLink 维护人 ${delivery?.receiver}` : channel === 'online' ? '在线反馈服务' : '仅保存在本机'}</strong>
+            <p>{welink ? '发送摘要后，请将完整反馈包发给维护人。' : channel === 'online' ? '提交后可在「我的反馈」中查询处理状态。'
+              : '你可以手动选择反馈方式，或保存反馈包。'}</p>
           </div>
+        </div>
+        {welink && <div className="feedback-cli">
+          <div className="feedback-cli-info">
+            <strong>{checking ? '正在查找 WeLink 命令行工具…' : delivery?.cliAvailable
+              ? '已找到 WeLink 命令行工具，发送前会检查登录状态。' : installing ? '正在安装 WeLink 命令行工具' : '未找到 WeLink 命令行工具'}</strong>
+            {!delivery?.cliAvailable && !installing && <p>一键安装需要连接公司内网或 VPN。</p>}
+            {delivery?.cliPath && <p className="feedback-cli-path">{delivery.cliSelectedPath === delivery.cliPath ? '手动选择' : '自动找到'}：{delivery.cliPath}</p>}
+            {delivery?.cliSelectedPath && delivery.cliSelectedPath !== delivery.cliPath && <p>已保存的工具路径已失效。{delivery.cliAvailable ? '当前使用自动找到的工具。' : '请重新选择或恢复自动查找。'}</p>}
+          </div>
+          <div className="feedback-cli-controls">
+            {(!delivery?.cliAvailable || installing) && <button type="button" className="feedback-install" disabled={busy || checking || installing || loggingIn} onClick={() => void act(async () => {
+              const value = await api.installCli();
+              networkRevision.current++; setChecking(false); setNetworkError(''); setDelivery(value);
+              if (value.cliInstall?.phase === 'done') setNotice(value.cliInstall.message ?? 'WeLink 命令行工具已安装。');
+            })}><DownloadSimple size={16} aria-hidden />{installing ? '安装中…' : delivery?.cliInstall?.phase === 'error' ? '重试安装' : '一键安装工具'}</button>}
+            <button type="button" disabled={busy || checking || installing || loggingIn} onClick={() => void changeCli()}>{delivery?.cliSelectedPath ? '重新选择工具' : '选择命令行工具'}</button>
+            {delivery?.cliSelectedPath && <button type="button" disabled={busy || checking || installing || loggingIn} onClick={() => void changeCli(true)}>恢复自动查找</button>}
+          </div>
+          {!delivery?.cliAvailable && !installing && <p className="feedback-muted">预览后可在「更多」中复制摘要，手动发送。</p>}
+          {installing && <p className="feedback-muted" role="status">{delivery?.cliInstall?.message || '正在安装 WeLink 命令行工具…'}</p>}
+          {!delivery?.cliAvailable && delivery?.cliInstall?.phase === 'error' && <p className="feedback-error" role="alert">{delivery.cliInstall.message}</p>}
+          {delivery?.cliAvailable && <div className="feedback-login" aria-label="WeLink 登录">
+            <p className={delivery.login?.phase === 'error' ? 'feedback-error' : 'feedback-muted'} role={delivery.login?.phase === 'error' ? 'alert' : 'status'}>{delivery.login?.message || '尚未检查 WeLink 命令行登录状态。'}</p>
+            {delivery.login?.qr && delivery.login.phase === 'waiting' && <img className="feedback-login-qr" src={delivery.login.qr} alt="WeLink 登录二维码，请用手机 WeLink 扫码" />}
+            {delivery.login?.phase !== 'ready' && <p className="feedback-muted">请先打开并登录本机 WeLink 桌面端，再用手机扫码确认。</p>}
+            <div className="feedback-login-controls">
+              {delivery.login?.phase !== 'ready' && <button type="button" disabled={busy || installing || delivery.login?.phase === 'checking'} onClick={() => void act(() => loginAction(() => api.login(qrActive || delivery.login?.phase === 'error')))}>{qrActive || delivery.login?.phase === 'error' ? '重新生成二维码' : '扫码登录'}</button>}
+              <button type="button" disabled={busy || installing} onClick={() => void act(() => loginAction(() => api.checkLogin()))}>检查登录状态</button>
+              {delivery.login?.url && <button type="button" disabled={busy || installing} onClick={() => void act(() => api.openLoginUrl())}>在浏览器中扫码</button>}
+              {delivery.login?.phase !== 'ready' && <button type="button" disabled={busy || installing} onClick={() => void act(() => loginAction(() => api.openLoginTerminal()))}>在命令行窗口中登录</button>}
+              {qrActive && <button type="button" onClick={() => void loginAction(() => api.cancelLogin()).catch(() => setError('未能结束本次登录，请稍后重试。'))}>结束本次扫码</button>}
+            </div>
+          </div>}
         </div>}
-      </div>}
+      </div>
     </div>;
   const attachments = <FeedbackAttachmentSection
     images={preview ? savedThumbs(preview.attachments ?? [], opened, preview.payload.feedbackId) : thumbsFrom(drafts)}
@@ -476,17 +493,19 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
       const images = draftsRef.current.map(({ key: imageKey, originalName, source, data }) => ({ key: imageKey, name: originalName, source, data }));
       setPreview(await api.prepare(description, context, images)); setHistory(await api.list()); setImageError('');
     }); }}>
-      <textarea ref={input} id={`${id}-description`} maxLength={4000} rows={4} value={description} disabled={busy} style={{ resize: 'none' }}
-        placeholder="你做了什么？期望发生什么？实际出现了什么？"
-        aria-describedby={`${id}-help`} onChange={event => { const value = event.target.value; setDescription(value); try { localStorage.setItem(key, value); } catch { setError('无法保存本机草稿，请先复制问题描述。'); } }} />
-      {attachments}
+      <div className="feedback-editor">
+        <textarea ref={input} id={`${id}-description`} maxLength={4000} rows={4} value={description} disabled={busy} style={{ resize: 'none' }}
+          placeholder="请描述你的操作、预期结果和实际遇到的问题"
+          aria-describedby={`${id}-help`} onChange={event => { const value = event.target.value; setDescription(value); try { localStorage.setItem(key, value); } catch { setError('无法保存本机草稿，请先复制问题描述。'); } }} />
+        {attachments}
+      </div>
       <input ref={picker} className="visually-hidden" tabIndex={-1} aria-hidden="true" type="file" multiple
         accept="image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif"
         onChange={event => { const list = [...event.target.files ?? []]; event.target.value = ''; if (list.length) void addFiles(list, 'file'); }} />
       {routing}
       <div className="feedback-compose-footer">
-        <p id={`${id}-help`} className="feedback-muted">自动附带版本、系统和近期操作诊断，不自动读取聊天、记忆、录音或文件。</p>
-        <div className="feedback-actions"><button type="submit" className="feedback-primary" disabled={busy || !description.trim()}>{busy ? '准备中…' : '预览反馈'}</button></div>
+        <p id={`${id}-help`} className="feedback-muted"><ShieldCheck size={17} aria-hidden /><span>自动附带版本、系统和近期操作诊断。<br />不自动读取聊天、记忆、录音或文件。</span></p>
+        <div className="feedback-actions"><button type="submit" className="feedback-primary" disabled={busy || !description.trim()}>{busy ? '准备中…' : '预览反馈'}<ArrowRight size={16} aria-hidden /></button></div>
       </div>
     </form> : <div className="feedback-preview">
       {routing}

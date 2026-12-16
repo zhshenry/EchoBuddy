@@ -90,7 +90,7 @@ test('the feedback page shows capsules under the method controls and keeps the c
   const route = html.slice(html.indexOf('feedback-routing'), html.indexOf('feedback-compose-footer'));
   const controls = route.indexOf('feedback-route-controls');
   const network = route.indexOf('feedback-network');
-  const location = route.indexOf('反馈会保存在本机');
+  const location = route.indexOf('仅保存在本机');
   assert.ok(controls >= 0 && network > controls && location > network);
   assert.deepEqual(capsules(route), [['公司内网', 'checking'], ['公网', 'checking']]);
   assert.match(route, /检测中…/);
@@ -100,9 +100,7 @@ test('the feedback page shows capsules under the method controls and keeps the c
   assert.equal(html.includes('/health'), false);
 
   const source = readFileSync(new URL('../src/views/FeedbackPanel.tsx', import.meta.url), 'utf8');
-  assert.match(source, /发送位置：在线反馈服务。提交后可查询处理状态。/);
-  assert.match(source, /发送位置：WeLink 维护人/);
-  assert.match(source, /反馈会保存在本机。你可以手动选择反馈方式，或保存反馈包。/);
+  assert.match(route, /你可以手动选择反馈方式，或保存反馈包。/);
   assert.equal(source.includes('已连接公司网络'), false);
   assert.equal(source.includes('公司网络未确认，在线反馈可用'), false);
   assert.equal(source.includes('暂未检测到可用通道'), false);

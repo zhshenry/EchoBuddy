@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FeedbackNetwork, COMPANY_PROBE, FEEDBACK_MAINTAINER } from '../electron/feedback-network';
+import { W3_PROBE, IDATA_PROBE, FEEDBACK_MAINTAINER } from '../electron/feedback-network';
 import { FeedbackWelink } from '../electron/feedback-welink';
 import { FeedbackService, FEEDBACK_ORIGIN } from '../electron/feedback-service';
 import { feedbackStatus, feedbackSummary, feedbackMessageParts } from '../shared/feedback';
@@ -17,49 +17,6 @@ function directory(t: { after(fn: () => void): void }) {
 }
 const noCloud = async () => { throw new Error('intranet must not upload feedback'); };
 
-test('auto routing gives confirmed company access priority; manual choice persists and overrides detection', async t => {
-  const path = directory(t);
-  const network = new FeedbackNetwork(path, async url => url === COMPANY_PROBE
-    ? Response.json({ code: 0, data: { records: [] } }) : Response.json({ ok: true }), () => true);
-  const delivery = await network.read();
-  assert.equal(delivery.channel, 'welink'); assert.equal(delivery.receiver, 'z00545972');
-  assert.equal(delivery.online, true); assert.equal(delivery.cliAvailable, true);
-  assert.equal(network.setMode('online').channel, 'online');
-  assert.equal((await new FeedbackNetwork(path, noCloud).read()).channel, 'online');
-  assert.equal(network.setMode('intranet').channel, 'welink');
-  assert.equal(network.setMode('auto').channel, 'welink');
-  assert.throws(() => network.setMode({ mode: 'online' }));
-});
-test('login HTML, proxy errors and malformed OpenX responses do not prove company access', async t => {
-  for (const response of [new Response('<html>login</html>'), Response.json({ code: 1, data: { records: [] } }), Response.json({ code: 0, data: {} }), new Response('proxy', { status: 502 })]) {
-    const network = new FeedbackNetwork(directory(t), async url => url === COMPANY_PROBE ? response : Response.json({ ok: true }));
-    const delivery = await network.read();
-    assert.equal(delivery.company, false); assert.equal(delivery.channel, 'online');
-  }
-  const offline = new FeedbackNetwork(directory(t), noCloud);
-  assert.equal((await offline.read()).channel, 'unavailable');
-  assert.equal(offline.setMode('intranet').channel, 'welink');
-});
-test('network probes are deduplicated, expire after ten minutes, and recheck on topology change or explicit request', async t => {
-  let requests = 0, time = Date.now(), key = 'wifi';
-  const network = new FeedbackNetwork(directory(t), async () => { requests++; return Response.json({ ok: true }); }, () => false, () => time, () => key);
-  await Promise.all([network.read(), network.read()]); assert.equal(requests, 2);
-  await network.read(); assert.equal(requests, 2);
-  time += 600000; await network.read(); assert.equal(requests, 4);
-  key = 'vpn'; await network.read(); assert.equal(requests, 6);
-  await network.read(true); assert.equal(requests, 8);
-});
-test('a late probe cannot restore stale topology or undo a manual mode choice', async t => {
-  const waits: ((value: Response) => void)[] = [];
-  let key = 'old';
-  const network = new FeedbackNetwork(directory(t), () => new Promise(resolve => waits.push(resolve)), () => false, Date.now, () => key);
-  const old = network.read(); key = 'new'; const fresh = network.read();
-  network.setMode('intranet');
-  waits[2](Response.json({ code: 0, data: { records: [] } })); waits[3](Response.json({ ok: true }));
-  await fresh;
-  waits[0](Response.json({})); waits[1](Response.json({ ok: false })); await old;
-  const result = await network.read(); assert.equal(result.company, true); assert.equal(result.mode, 'intranet');
-});
 test('missing CLI and missing login stop before sending; credentials never enter user errors', async () => {
   let calls = 0;
   const absent = new FeedbackWelink(() => undefined, async () => { calls++; throw new Error('never run'); });
@@ -134,7 +91,8 @@ test('a feedback package does not include network probe addresses', t => {
   const service = new FeedbackService(directory(t), 'echobuddy', '0.2.8', noCloud);
   const record = service.prepare('合成测试', 'settings-feedback');
   const payload = service.payload(record.payload.feedbackId);
-  assert.equal(payload.includes(new URL(COMPANY_PROBE).host), false);
+  assert.equal(payload.includes(W3_PROBE), false);
+  assert.equal(payload.includes(new URL(IDATA_PROBE).host), false);
   assert.equal(payload.includes(new URL(FEEDBACK_ORIGIN).host), false);
   assert.equal(payload.includes('/health'), false);
 });

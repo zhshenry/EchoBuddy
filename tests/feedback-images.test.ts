@@ -282,9 +282,9 @@ test('the feedback page shows an empty attachment area, removable thumbnails, er
     export: async () => false, copy: async () => {}, copyWelink: async () => { throw new Error('unused'); },
   };
   const page = renderToStaticMarkup(createElement(FeedbackPanel, { api, product: 'EchoBuddy', context: 'settings-feedback' }));
-  assert.match(page, /图片附件（可选，最多 5 张）/);
+  assert.match(page, /aria-label="图片附件"/);
   assert.match(page, /添加图片/);
-  assert.match(page, /可点击添加，或在此页粘贴图片。图片由你选择后才会附带。/);
+  assert.match(page, /可选，支持粘贴，最多 5 张/);
   assert.match(page, /不自动读取聊天、记忆、录音或文件。/);
   assert.match(page, /公司内网/);
   assert.match(page, /公网/);

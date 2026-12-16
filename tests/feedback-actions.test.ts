@@ -89,6 +89,36 @@ async function openRecord(title: string) {
   await waitFor(() => (document.querySelector('h2')?.textContent ?? '').includes('核对反馈内容'));
 }
 
+test('network change events bypass cached detection and update the preview without sending', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'feedback-network-actions-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const service = new FeedbackService(directory, 'echobuddy', 'test', async () => { throw new Error('detection must not submit'); });
+  const record = service.prepare('切换网络时保留预览', 'settings-feedback');
+  const probes: Array<boolean | undefined> = [];
+  let route: FeedbackDelivery = online, sends = 0;
+  const view = await mount(bridge(service, online, {
+    delivery: async force => { probes.push(force); return route; },
+    send: async () => { sends++; throw new Error('requires explicit confirmation'); },
+  }));
+  try {
+    await openRecord('切换网络时保留预览');
+    assert.match(document.querySelector('.feedback-recipient')?.textContent ?? '', /在线反馈服务.*查询处理状态/);
+    for (const event of ['online', 'offline']) {
+      route = event === 'online' ? welink : online;
+      await act(async () => { window.dispatchEvent(new Event(event)); });
+      await settle();
+      assert.equal(probes.at(-1), true);
+      assert.match(document.querySelector('.feedback-recipient')?.textContent ?? '',
+        event === 'online' ? /WeLink 维护人 z00545972.*完整反馈包/ : /在线反馈服务/);
+      assert.equal(document.querySelector('.feedback-preview .feedback-primary')?.textContent?.trim(), event === 'online' ? '确认发送摘要' : '确认发送');
+    }
+    assert.equal(sends, 0); assert.equal(service.list().find(item => item.payload.feedbackId === record.payload.feedbackId)?.status, 'local');
+  } finally { await view.unmount(); }
+  const count = probes.length;
+  window.dispatchEvent(new Event('online')); window.dispatchEvent(new Event('offline'));
+  assert.equal(probes.length, count);
+});
+
 test('preview keeps return and one primary action, and reaches the other actions from more', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'feedback-actions-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
