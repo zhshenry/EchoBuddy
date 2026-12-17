@@ -4,7 +4,7 @@ import { initialWordLearning, type WordLearningState } from '../../shared/word-l
 import './word-learning.css';
 
 const desktop = window.echoBuddy;
-function useLearning() {
+export function useLearning() {
   const [state, setState] = useState<WordLearningState>(initialWordLearning);
   useEffect(() => {
     let mounted = true, notified = false;
@@ -27,9 +27,7 @@ export function RememberCorrection({ busy }: { busy: boolean }) {
   }}>纠正并记住</button>{state.watching && <span>本次词语纠正可生成待确认候选</span>}{error && <p role="status">{error}</p>}</div>;
 }
 
-export function WordLearningPanel({ usable }: { usable: boolean }) {
-  const state = useLearning();
-  const [expanded, setExpanded] = useState(false);
+export function WordLearningPanel({ state, candidates }: { state: WordLearningState; candidates: WordLearningState['candidates'] }) {
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   async function action(callback: () => Promise<unknown>) {
@@ -38,17 +36,15 @@ export function WordLearningPanel({ usable }: { usable: boolean }) {
     catch { setError('学词操作未完成，请重试。'); }
     finally { setWorking(false); }
   }
-  const candidates = expanded ? state.candidates : state.candidates.slice(0, 3);
   return <>
-    {state.candidates.length > 0 && <section className="learning-candidates" aria-labelledby="learning-candidates-title">
-      <div className="learning-heading"><h3 id="learning-candidates-title">待确认的纠错 <span>（{state.candidates.length}）</span></h3><small>来自听写后的词语修改</small></div>
+    {candidates.length > 0 && <section className="learning-candidates" aria-labelledby="learning-candidates-title">
+      <div className="learning-heading"><h3 id="learning-candidates-title">待确认的纠错</h3><small>来自听写后的词语修改</small></div>
       <ul>{candidates.map(pair => <li key={pair.id}>
         <div className="learning-pair"><span>{pair.wrong}</span><ArrowRight size={13} aria-label="改为" /><strong>{pair.text}</strong></div>
         <div className="hotword-controls"><button type="button" className="hotword-secondary" disabled={working} onClick={() => void action(() => desktop.learning.ignore(pair.id))}>忽略</button><button type="button" disabled={working} onClick={() => void action(() => desktop.learning.accept(pair.id))}>加入热词</button></div>
       </li>)}</ul>
-      {state.candidates.length > 3 && <button className="learning-link" type="button" onClick={() => setExpanded(!expanded)}>{expanded ? '收起候选' : `展开其余 ${state.candidates.length - 3} 项`}</button>}
     </section>}
-    {state.lastAdded && <p className="learning-receipt" role="status">已加入「{state.lastAdded.text}」。{usable ? '下次短听写生效。' : '请将识别语言设为普通话／英语后使用。'}<button type="button" className="learning-link" disabled={working} onClick={() => void action(() => desktop.learning.undo(state.lastAdded!.id))}>撤销</button></p>}
+    {state.lastAdded && <p className="learning-receipt" role="status">已加入「{state.lastAdded.text}」。<button type="button" className="learning-link" disabled={working} onClick={() => void action(() => desktop.learning.undo(state.lastAdded!.id))}>撤销</button></p>}
     {(state.message || error) && <p className="hotword-error" role="status">{error || state.message}</p>}
     {state.editing && state.source && <CorrectionDialog key={state.source.id} source={state.source} />}
   </>;

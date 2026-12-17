@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { ArrowsClockwise, Keyboard, Microphone, Minus, Palette, PencilSimple, Sparkle, Waveform, X } from '@phosphor-icons/react';
+import { ArrowsClockwise, BookOpenText, Keyboard, Microphone, Minus, Palette, PencilSimple, Sparkle, Waveform, X } from '@phosphor-icons/react';
 import { botAvatarChoice, botAvatarColors } from '../../shared/bot-avatar';
 import { SHORTCUT_ACTIONS, SHORTCUT_NAMES, resolveSettingsPage, type DesktopSnapshot, type SettingsDestination, type ShortcutAction } from '../../shared/desktop';
 import { BotAvatar } from '../avatars/BotAvatar';
@@ -17,6 +17,7 @@ import { voiceEditBusy } from '../../shared/voice-edit';
 
 const pages = [
   { id: 'voice', label: '语音', icon: Microphone },
+  { id: 'hotwords', label: '热词库', icon: BookOpenText },
   { id: 'model', label: 'AI 模型', icon: Sparkle },
   { id: 'meetings', label: '会议记录', icon: Waveform },
   { id: 'appearance', label: '个性化', icon: Palette },
@@ -139,6 +140,7 @@ export function SettingsWindow({ dictation, meeting, preferences, update, textSe
       {page !== 'meetings' && <div className="settings-content" key={page} onScroll={() => { if (languagesOpen) void desktop.closeLanguagePanel(); }}>
         {page === 'feedback' && <FeedbackPanel api={desktop.feedback} product="EchoBuddy" context="settings-feedback" />}
         {page === 'model' && <ModelSettings service={textService} busy={busy} />}
+        {page === 'hotwords' && <HotwordSettings languages={preferences.languages} />}
         {page === 'voice' && <>
           <section className="settings-section settings-inline-row" style={voiceTheme}>
             <h2>{preferences.textMode === 'edit' ? '替换方式' : '写入时机'}</h2>
@@ -150,7 +152,6 @@ export function SettingsWindow({ dictation, meeting, preferences, update, textSe
           </section>
           <TextProcessingOptions preferences={preferences} service={textService} busy={busy} style={voiceTheme} />
           <SpeakerSettings busy={busy} />
-          <HotwordSettings languages={preferences.languages} />
         </>}
         {page === 'appearance' && <>
           <AvatarPicker avatar={preferences.avatar} />

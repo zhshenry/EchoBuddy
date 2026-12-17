@@ -159,6 +159,49 @@ test('split delivery sends exactly previewed numbered parts and partial failures
     assert.equal(sent.length, 2);
   }
 });
+test('slow writes get their verification time and a missing reply never replays a write', async t => {
+  const service = new FeedbackService(directory(t), 'echobuddy', 'test', noCloud), input = new WindowsInput('unused');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const helper = input as unknown as { child?: object; finish?: (reply: string) => void };
+  let writes = 0, killed = 0;
+  const child = () => ({ stdin: { write() { writes++; } }, kill() { killed++; } });
+  helper.child = child();
+  const slow = input.insert('private-text', true);
+  await Promise.resolve();
+  t.mock.timers.tick(4400);
+  assert.equal(killed, 0);
+  helper.finish!('written');
+  assert.equal(await slow, 'written');
+
+  const stalled = input.insert('private-text', true);
+  await Promise.resolve();
+  t.mock.timers.tick(7500);
+  assert.equal(await stalled, 'partial');
+  assert.equal(killed, 1);
+  assert.equal(writes, 2);
+  helper.child = child();
+  const next = input.capture();
+  await Promise.resolve();
+  t.mock.timers.tick(4000);
+  assert.equal(await next, 'unavailable');
+  const { payload } = service.prepare('写入诊断', 'test');
+  assert.deepEqual(payload.diagnostics.events.filter(e => e.errorCode === 'INPUT_TIMEOUT').map(e => e.stage),
+    ['input:insert', 'input:capture']);
+  assert.ok(!JSON.stringify(payload).includes('private-text'));
+});
+
+test('target checks keep moved behavior and only log known failure codes', async t => {
+  const service = new FeedbackService(directory(t), 'echobuddy', 'test', noCloud), input = new WindowsInput('unused');
+  const responses = ['moved-focus', 'moved-watch', 'moved-editor', 'moved-range', 'moved-private-text', 'INPUT_DISCONNECTED'];
+  (input as unknown as { ask(command: string): Promise<string> }).ask = async () => responses.shift()!;
+  for (const result of ['moved', 'moved', 'moved', 'moved', 'unavailable', 'partial'])
+    assert.equal(await input.insert('private-text', true), result);
+  const { payload } = service.prepare('写入诊断', 'test');
+  assert.deepEqual(payload.diagnostics.events.filter(e => e.stage === 'input:insert').map(e => e.errorCode),
+    ['moved-focus', 'moved-watch', 'moved-editor', 'moved-range', undefined, 'INPUT_DISCONNECTED']);
+  assert.ok(!JSON.stringify(payload).includes('private-text'));
+});
+
 test('input outcomes and dictation lifecycle enter diagnostics without recording transcript or clipboard content', async t => {
   const service = new FeedbackService(directory(t), 'echobuddy', 'test', noCloud), input = new WindowsInput('unused');
   const responses = ['paste-on-stop', 'paste-unconfirmed', 'written'];

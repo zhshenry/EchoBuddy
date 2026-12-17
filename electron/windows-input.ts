@@ -22,7 +22,8 @@ export class WindowsInput {
   async capture(shortcut?: string, streaming = false): Promise<CaptureResult> {
     const value = await this.ask(this.captureCommand(streaming ? 'capture-stream' : 'capture', shortcut));
     const result = value === 'captured-tsf' ? 'captured' : value === 'captured' || value === 'paste-on-stop' ? value : 'unavailable';
-    recordFeedbackEvent({ stage: 'input:capture', status: value === 'captured-tsf' ? value : result });
+    recordFeedbackEvent({ stage: 'input:capture', status: value === 'captured-tsf' ? value : result,
+      errorCode: value === 'INPUT_TIMEOUT' || value === 'INPUT_DISCONNECTED' ? value : undefined });
     return result;
   }
   private captureCommand(command: string, shortcut?: string): string {
@@ -54,9 +55,16 @@ export class WindowsInput {
   clearSelection(): void { if (this.child) void this.ask('end-edit').catch(() => {}); }
   async insert(text: string, original: boolean): Promise<WriteResult> {
     const command = original ? 'insert' : 'current';
-    const value = await this.ask(command + ' ' + Buffer.from(text, 'utf16le').toString('hex'));
-    const result = value === 'written-tsf' ? 'written' : value === 'written' || value === 'moved' || value === 'partial' || value === 'paste-unconfirmed' ? value : 'unavailable';
-    recordFeedbackEvent({ stage: 'input:' + command, status: value === 'written-tsf' ? value : result });
+    // TSF can wait for key release and a reply before falling back to guarded paste
+    // (2.9 s preparation, 850 ms confirmation, then clipboard restoration).
+    const value = await this.ask(command + ' ' + Buffer.from(text, 'utf16le').toString('hex'), 7000);
+    const lost = value === 'INPUT_TIMEOUT' || value === 'INPUT_DISCONNECTED';
+    const moved = ['moved-focus', 'moved-watch', 'moved-editor', 'moved-range', 'moved-modifiers'].includes(value);
+    // A lost reply can follow a successful paste. Keep the text for review, never replay it.
+    const result = lost ? 'partial' : moved ? 'moved' : value === 'written-tsf' ? 'written' :
+      value === 'written' || value === 'moved' || value === 'partial' || value === 'paste-unconfirmed' ? value : 'unavailable';
+    recordFeedbackEvent({ stage: 'input:' + command, status: value === 'written-tsf' ? value : result,
+      errorCode: lost || moved ? value : undefined });
     return result;
   }
   clear(): void { if (this.child) void this.ask('clear'); }
@@ -72,17 +80,17 @@ export class WindowsInput {
 
   async stopObservation(): Promise<void> { if (this.child) await this.ask('unobserve'); }
 
-  close(): void {
+  close(reason: 'INPUT_DISCONNECTED' | 'INPUT_TIMEOUT' = 'INPUT_DISCONNECTED'): void {
     const child = this.child;
     this.child = undefined;
     if (child) child.kill();
-    this.finish?.('unavailable');
+    this.finish?.(reason);
   }
 
-  private ask(command: string): Promise<string> {
+  private ask(command: string, timeoutMs = 4000): Promise<string> {
     const result = this.requests.then(() => new Promise<string>(resolve => {
       const child = this.child ?? this.start();
-      const timeout = setTimeout(() => this.close(), 4000);
+      const timeout = setTimeout(() => this.close('INPUT_TIMEOUT'), timeoutMs);
       this.finish = value => {
         this.finish = undefined;
         clearTimeout(timeout);

@@ -1,16 +1,15 @@
 .learning-entry { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:12px; }
 .learning-entry button,.learning-link { border:0; padding:0; background:transparent; color:var(--link); font-size:var(--caption-size); }
 .learning-entry span,.learning-entry p { font-size:var(--caption-size); color:var(--muted); margin:0; }
-.learning-candidates { margin-top:15px; padding-top:12px; border-top:1px solid var(--line); }
-.learning-heading { display:flex; justify-content:space-between; flex-wrap:wrap; align-items:center; gap:7px; }
+.learning-candidates { padding:0 16px; }
+.learning-heading { position:sticky; top:0; padding:10px 0; background:var(--surface); display:flex; justify-content:space-between; flex-wrap:wrap; align-items:center; gap:7px; }
 .learning-heading h3 { margin:0; font-size:var(--control-text-size); font-weight:600; }
-.learning-heading :is(h3>span,small) { color:var(--muted); font-size:var(--caption-size); font-weight:400; }
+.learning-heading small { color:var(--muted); font-size:var(--caption-size); font-weight:400; }
 .learning-candidates ul { list-style:none; padding:0; margin:7px 0 0; }
 .learning-candidates li { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:9px 0; border-bottom:1px solid var(--line); }
 .learning-pair { display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0; font-size:var(--control-text-size); overflow-wrap:anywhere; }
 .learning-pair>span,.learning-pair>svg { color:var(--muted); }
 .learning-candidates .hotword-controls { margin-left:auto; }
-.learning-candidates>.learning-link { margin-top:9px; }
 .learning-receipt { display:flex; align-items:center; flex-wrap:wrap; gap:8px; font-size:var(--caption-size); color:var(--muted); margin:12px 0 0; }
 .learning-link:hover { text-decoration:underline; }
 .learning-dialog { width:430px; max-width:calc(100vw - 28px); max-height:calc(100vh - 28px); overflow:auto; box-sizing:border-box; padding:21px; border:1px solid var(--line); border-radius:14px; background:var(--surface); color:var(--ink); box-shadow:0 10px 40px #20293629; }

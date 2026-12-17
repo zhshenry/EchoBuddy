@@ -44,9 +44,10 @@ const mainPath = path.join(root, 'dist-electron/main.cjs');
 let source = fs.readFileSync(mainPath, 'utf8');
 function substitute(from, to) { assert.equal(source.split(from).length, 2, 'one exact test injection point'); source = source.replace(from, to); }
 substitute('const input = new WindowsInput(inputPath);', 'const input = global.__fixtureInput;');
+substitute('void delivery().catch(', 'void Promise.resolve().catch('); // Skip startup network and CLI discovery.
 substitute('new Dictation(speech, input,', 'new Dictation(global.__fixtureSpeech, input,');
 substitute('say("dictation:state", value);', 'say("dictation:state", {...value, sessionId:null});');
-substitute('let editing = null;', 'global.__tested={wordLearning,dictation,meeting,toggle}; let editing = null;');
+substitute('let editing = null;', 'global.__tested={wordLearning,dictation,meeting,toggle,saveHotwords}; let editing = null;');
 const production = new Module(mainPath, module); production.filename = mainPath; production.paths = Module._nodeModulePaths(path.dirname(mainPath)); production._compile(source, mainPath);
 const pause = ms => new Promise(done => setTimeout(done, ms));
 const evaluate = (window, expression) => window.webContents.executeJavaScript(expression);
@@ -77,7 +78,8 @@ void (async () => {
     await until(() => evaluate(overlay, 'typeof window.echoBuddy === "object"'));
     await evaluate(overlay, 'window.echoBuddy.openSettings("voice")');
     const settings = await until(() => windows.find(window => window.webContents.getURL().includes('view=settings')));
-    await until(() => evaluate(settings, '!!document.querySelector("#hotword-title")'));
+    await until(() => evaluate(settings, '!!document.querySelector(".settings-sidebar")'));
+    pass('voice no longer embeds the library', await evaluate(settings, '!document.querySelector("#hotword-title")'));
     for (const window of [overlay, settings]) { window.webContents.debugger.attach('1.3'); await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true }); }
     await pause(600);
     const initialNetwork = [...network];
@@ -89,7 +91,7 @@ void (async () => {
     await shot(overlay, '01-current-transcript.png');
     await click(overlay, '.learning-entry button');
     await until(() => evaluate(settings, 'document.querySelector(".learning-dialog")?.open'));
-    pass('manual correction opens a modal in voice settings with this transcript only', await evaluate(settings, `document.querySelector('.learning-dialog textarea').readOnly&&document.querySelector('.learning-dialog textarea').value===${JSON.stringify(raw)}`));
+    pass('manual correction opens the library with this transcript only', await evaluate(settings, `document.querySelector('.settings-sidebar [aria-current]').textContent==='热词库'&&document.querySelector('.learning-dialog textarea').readOnly&&document.querySelector('.learning-dialog textarea').value===${JSON.stringify(raw)}`));
     await fill(settings, '.learning-dialog form label:nth-of-type(1) input', '不在本次转写里');
     await fill(settings, '.learning-dialog form label:nth-of-type(2) input', '楼宇晨');
     await click(settings, '.learning-dialog button[type=submit]');
@@ -104,15 +106,37 @@ void (async () => {
     pass('manual confirmation does not reinsert text into the application', writes.length === 1);
     pass('learning storage contains only the word pair and no complete transcript', !fs.readFileSync(path.join(user, 'word-learning.json'), 'utf8').includes(raw));
     await evaluate(settings, 'window.echoBuddy.toggleLanguage("ja")');
-    await until(() => evaluate(settings, 'document.querySelector(".learning-receipt")?.textContent.includes("请将识别语言")'));
-    pass('unsupported language selection explains when the saved word can be used', true);
+    await until(() => evaluate(settings, 'document.querySelector(".hotword-status")?.textContent.includes("仅支持误写纠正")'));
+    pass('learned aliases stay active when additional languages are selected', !await evaluate(settings, 'document.querySelector(".learning-receipt").textContent.includes("请将识别语言")'));
     await evaluate(settings, 'window.echoBuddy.toggleLanguage("ja")');
     await click(settings, '.learning-receipt button', '撤销');
     pass('undo removes only the newly created word through production storage', (await words(settings)).length === 0 && JSON.parse(fs.readFileSync(path.join(user, 'settings.json'), 'utf8')).hotwords.length === 0);
+    for (const language of ['ja', 'ko', 'yue']) await evaluate(settings, `window.echoBuddy.toggleLanguage("${language}")`);
+    for (const text of ['welink', '高保真']) await evaluate(settings, `window.echoBuddy.saveHotword({text:"${text}",aliases:[]})`);
+    await until(() => evaluate(settings, 'document.querySelector(".hotword-status")?.textContent.includes("已启用 0 个热词")'));
+    settings.setContentSize(960, 650);
+    await shot(settings, '06-all-languages-before.png');
+    await click(settings, '[aria-label="编辑 高保真"]');
+    await evaluate(settings, `(()=>{const e=document.querySelector('.hotword-editor textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,'高保珍');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await shot(settings, '10-library-edit.png');
+    await click(settings, '.hotword-editor button', '保存');
+    await until(() => evaluate(settings, 'document.querySelector(".hotword-status")?.textContent.includes("已启用 1 个热词")'));
+    await shot(settings, '07-all-languages-after.png');
+    global.__fixtureSpeech.transcribe = async (_id, _audio, words) => { assert.deepEqual(words, []); return '最好有个高保珍。'; };
+    global.__tested.toggle('original');
+    const dictation = global.__tested.dictation, id = dictation.snapshot().sessionId;
+    const corrected = await dictation.transcribe(id, new Uint8Array());
+    await dictation.complete(id, corrected);
+    pass('all five languages correct the saved alias in short dictation without enabling automatic observation',
+      writes.at(-1) === '最好有个高保真。' && !(await learning(settings)).watching);
+    for (const language of ['ja', 'ko', 'yue']) await evaluate(settings, `window.echoBuddy.toggleLanguage("${language}")`);
+    await until(() => evaluate(settings, 'document.querySelector(".hotword-status")?.textContent.includes("热词识别已启用")'));
+    await shot(settings, '08-bilingual.png');
+    for (const text of ['welink', '高保真']) await evaluate(settings, `window.echoBuddy.deleteHotword("${text}")`);
     await utterance(raw, '我们请楼宇晨来开会。');
     await until(async () => (await learning(settings)).candidates.length === 1);
     pass('stable in-range fixture edits create a proposal without changing vocabulary', (await words(settings)).length === 0);
-    await evaluate(settings, 'document.querySelector(".learning-candidates").scrollIntoView({block:"center"})');
+    await click(settings, '.hotword-tools button:nth-child(2)');
     await shot(settings, '03-candidate-default.png');
     await click(settings, '.learning-candidates button', '加入热词');
     pass('candidate confirmation merges the alias and dismisses the proposal', (await words(settings))[0].text === '楼宇晨' && (await learning(settings)).candidates.length === 0);
@@ -143,11 +167,52 @@ void (async () => {
     await utterance(raw, '我们请楼宇晨来开会。'); await until(async () => (await learning(settings)).candidates.length === 1);
     pass('narrow candidate list does not overflow its settings content', await evaluate(settings, 'document.documentElement.scrollWidth<=innerWidth&&document.querySelector(".settings-content").scrollWidth<=document.querySelector(".settings-content").clientWidth'));
     await evaluate(settings, 'document.querySelector(".learning-candidates").scrollIntoView({block:"center"})'); await shot(settings, '05-candidate-narrow.png');
+    await fill(settings, '.hotword-tools input', '娄雨晨');
+    pass('candidate search includes original spelling', await evaluate(settings, 'document.querySelector(".learning-candidates")?.textContent.includes("楼宇晨")'));
+    await fill(settings, '.hotword-tools input', '');
+    await click(settings, '.hotword-library > footer button');
+    pass('language link returns to voice', await evaluate(settings, 'document.querySelector(".settings-sidebar [aria-current]").textContent==="语音"'));
+    await click(settings, '.settings-sidebar button', '热词库');
+    await click(settings, '.hotword-heading button');
+    await fill(settings, '.hotword-editor input', '测试热词');
+    await click(settings, '.hotword-editor button', '保存');
+    pass('create from the library persists', (await words(settings))[0].text === '测试热词');
+    await click(settings, '[aria-label="更多操作 测试热词"]');
+    await click(settings, '[aria-label="删除 测试热词"]');
+    pass('delete from the row menu persists', (await words(settings)).length === 0);
+    settings.setContentSize(960, 580);
+    await evaluate(settings, 'window.echoBuddy.toggleLanguage("ja")');
+    const sample = [['高保真','高保珍'],['WeLink','微联','威联'],['EchoBuddy','Echo Body','艾可巴迪'],['GrokBot'],['Codex','扣得克斯'],['知识图谱','知识图普']];
+    global.__tested.saveHotwords([...sample.map(([text, ...aliases]) => ({ text, aliases })),
+      ...Array.from({length:122}, (_,i) => ({ text:'测试词条'+i, aliases:i<15?[]:['测试误写'+i] }))]);
+    await until(() => evaluate(settings, 'document.querySelectorAll(".hotword-list tbody tr").length===128'));
+    await shot(settings, '09-library.png');
+    const fixed = 'Array.from(document.querySelectorAll(".hotword-tools, .hotword-list th, .hotword-status"), el=>el.getBoundingClientRect().top)';
+    const before = await evaluate(settings, fixed);
+    await evaluate(settings, 'document.querySelector(".hotword-list").scrollTop=4000');
+    pass('only rows scroll in a long library', await evaluate(settings, 'document.querySelector(".hotword-list").scrollTop>0') &&
+      JSON.stringify(before) === JSON.stringify(await evaluate(settings, fixed)));
+    for (const [query, expected] of [['高保珍','高保真'],['welink','WeLink']]) {
+      await fill(settings, '.hotword-tools input', query);
+      pass('search finds '+query, await evaluate(settings, 'document.querySelector(".hotword-list td")?.textContent') === expected);
+    }
+    await fill(settings, '.hotword-tools input', '');
+    await click(settings, '.hotword-tools button:nth-child(3)');
+    pass('missing aliases filter is independent of language', await evaluate(settings, 'document.querySelectorAll(".hotword-list tbody tr").length===16'));
+    settings.setContentSize(760, 520);
+    global.__tested.saveHotwords(Array.from({length:1000}, (_,i) => ({ text:'长词条测试'.repeat(5)+i, aliases:['常见误写'.repeat(6)+i] })));
+    await click(settings, '.hotword-tools button:first-child');
+    await until(() => evaluate(settings, 'document.querySelectorAll(".hotword-list tbody tr").length===1000'));
+    pass('a thousand long entries fit the narrow window without horizontal scroll', await evaluate(settings,
+      '[...document.querySelectorAll(".settings-content,.hotword-library,.hotword-list")].every(e=>e.scrollWidth<=e.clientWidth && e.clientWidth>0)'));
+    await fill(settings, '.hotword-tools input', '误写999');
+    await until(() => evaluate(settings, 'document.querySelectorAll(".hotword-list tbody tr").length===1'));
+    pass('the final alias can be found', await evaluate(settings, 'document.querySelector(".hotword-list td").textContent.endsWith("999")'));
     let meetingStarts = 0;
     global.__tested.meeting.start = () => { meetingStarts++; };
     global.__tested.toggle('meeting');
     pass('starting a meeting through its shortcut also clears the old learning source', meetingStarts === 1 && (await learning(settings)).source === null);
-    pass('word learning adds no network requests beyond existing blocked feedback probes', JSON.stringify(network) === JSON.stringify(initialNetwork));
+    pass('word learning adds no network requests', JSON.stringify(network) === JSON.stringify(initialNetwork));
     pass('no renderer errors and every verification window stayed hidden', errors.length === 0 && windows.every(window => !window.isVisible()));
     fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ checks, errors, blockedBaselineNetwork: initialNetwork, learningNetworkRequests: network.slice(initialNetwork.length), writes, profile, productionMain: true, nativeTyping: false, realNativeObservation: false, recording: false }, null, 2));
     console.log('RESULT ' + checks.length + ' production flow checks passed');

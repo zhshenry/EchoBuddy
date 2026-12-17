@@ -387,9 +387,9 @@ async function start() {
       say('dictation:model-required');
       return;
     }
-    dictation.toggle(shortcut, writeTiming,
-      supportsHotwords(saved.languages) ? saved.hotwords : [], textService.prepare(textMode, saved.translationLanguage,
-        [...saved.hotwords.map(word => word.text), ...speaker.listProfiles().map(profile => profile.name)]));
+    dictation.toggle(shortcut, writeTiming, saved.hotwords, textService.prepare(textMode, saved.translationLanguage,
+      [...saved.hotwords.map(word => word.text), ...speaker.listProfiles().map(profile => profile.name)]),
+      supportsHotwords(saved.languages) ? 'full' : 'aliases');
   }
   function finishShortcut(value?: string): string | null {
     const action = editing;
@@ -586,7 +586,7 @@ async function start() {
   }, 'settings');
   handle('hotwords:list', () => saved.hotwords, 'settings');
   handle('learning:snapshot', () => wordLearning.snapshot(), 'both');
-  handle('learning:open', (selected?: string) => { wordLearning.open(selected); openSettings('voice'); }, 'both');
+  handle('learning:open', (selected?: string) => { wordLearning.open(selected); openSettings('hotwords'); }, 'both');
   handle('learning:close', () => wordLearning.close(), 'settings');
   handle('learning:remember', (sourceId: unknown, value: unknown) => wordLearning.remember(sourceId, value), 'settings');
   handle('learning:accept', (id: unknown) => wordLearning.accept(id), 'settings');
@@ -596,7 +596,7 @@ async function start() {
     const word = normalizeHotword(value);
     if (!word) return { error: '请输入包含文字或数字的热词。' };
     const index = saved.hotwords.findIndex(item => item.text === previous);
-    if (previous !== undefined && index < 0) return { error: '这条热词已更改，请重新打开语音设置。' };
+    if (previous !== undefined && index < 0) return { error: '这条热词已更改，请重新打开热词库。' };
     const used = new Set(saved.hotwords.flatMap((item, i) => i === index ? [] : [item.text, ...item.aliases]).map(hotwordKey));
     if ([word.text, ...word.aliases].some(text => used.has(hotwordKey(text)))) return { error: '这个词或误写已在其他热词中使用。' };
     const hotwords = [...saved.hotwords];

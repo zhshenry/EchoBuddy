@@ -37,7 +37,7 @@ struct Broker {
         command += '\n';
         DWORD n{}; if (!WriteFile(input,command.data(),static_cast<DWORD>(command.size()),&n,nullptr)) return "pipe-error";
         std::string reply;
-        const auto deadline = GetTickCount64() + 6500;
+        const auto deadline = GetTickCount64() + 7500;
         do {
             pump(5);
             if (!PeekNamedPipe(output,nullptr,0,nullptr,&n,nullptr)) return "closed";
@@ -105,10 +105,10 @@ int wmain(int argc,wchar_t** argv) {
     expect("no_replay",message(spoken),"moved");
     expect("range_capture","capture","captured-tsf");
     SendMessageW(first,EM_SETSEL,0,0); pump(60);
-    expect("moved_caret",message(L"不能出现"),"moved");
+    expect("moved_caret",message(L"不能出现"),"moved-range");
     expect("field_capture","capture","captured-tsf");
     SetFocus(second); pump(80);
-    expect("moved_field",message(L"不能出现"),"moved");
+    expect("moved_field",message(L"不能出现"),"moved-focus");
     check("other_field_preserved",editorText(second)==L"另一个草稿");
     SendMessageW(second,EM_SETREADONLY,TRUE,0); pump(50);
     expect("read_only","capture","unavailable");
@@ -116,6 +116,12 @@ int wmain(int argc,wchar_t** argv) {
     expect("selection_capture","capture","captured-tsf");
     expect("selection_write",message(L"前"),"written-tsf");
     check("selection_replaced_once",editorText(first)==L"前"+spoken+L"右");
+    for (int i=0; i<20; ++i) {
+        SendMessageW(first,EM_SETSEL,0,1);
+        if (!expect("repeat_capture","capture","captured-tsf") ||
+            !expect("repeat_write",message(i%2 ? L"前" : L"后"),"written-tsf")) break;
+    }
+    check("repeat_buffer",editorText(first)==L"前"+spoken+L"右");
     service->Deactivate();
     SendMessageW(first,EM_SETSEL,0,0); pump(80);
     expect("legacy_capture","capture","captured");

@@ -77,7 +77,16 @@ export function applyHotwords(original: string, biased: string, hotwords: readon
     }
   }
 
-  const spellings = new Map(hotwords.flatMap(({ text, aliases }) => [text, ...aliases].map(value => [value, text] as const)));
+  return spellingCorrection(hotwords, 'full')(text);
+}
+
+export function spellingCorrection(hotwords: readonly Hotword[], mode: 'full' | 'aliases') {
+  // Match longer standard spellings too, so an alias inside a correct term cannot rewrite it.
+  const spellings = new Map<string, string | undefined>();
+  for (const { text, aliases } of hotwords) {
+    spellings.set(text, mode === 'full' ? text : undefined);
+    for (const alias of aliases) spellings.set(alias, text);
+  }
   const boundary = '[\\p{Script=Latin}\\p{N}_]';
   const latin = /[\p{Script=Latin}\p{N}_]/u;
   const variants = [...spellings.keys()].sort((a, b) => b.length - a.length).map(value => {
@@ -85,5 +94,6 @@ export function applyHotwords(original: string, biased: string, hotwords: readon
     return (latin.test(value[0]) ? `(?<!${boundary})` : '') + literal + (latin.test(value.at(-1)!) ? `(?!${boundary})` : '');
   });
   const byKey = new Map([...spellings].map(([value, spelling]) => [hotwordKey(value), spelling]));
-  return text.replace(new RegExp(variants.join('|'), 'giu'), value => byKey.get(hotwordKey(value)) ?? value);
+  const pattern = new RegExp(variants.join('|'), 'giu');
+  return (text: string) => text.replace(pattern, value => byKey.get(hotwordKey(value)) ?? value);
 }

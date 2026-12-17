@@ -8,14 +8,14 @@ import type { CaptureResult, WriteResult } from '../electron/windows-input';
 import { Capture, stableDraftPrefix } from '../src/audio/capture';
 import type { Hotword } from '../shared/hotwords';
 
-function setup(capture: (shortcut?: string) => Promise<CaptureResult> = async () => 'captured') {
+function setup(capture: (shortcut?: string) => Promise<CaptureResult> = async () => 'captured', transcript = '测试') {
   const writes: [string, boolean][] = [], clipboard: string[] = [], calls: string[] = [];
   const vocabularies: (readonly Hotword[])[] = [];
   let answer: WriteResult | Promise<WriteResult> = 'written';
   const controller = new Dictation(
     {
       begin: id => { calls.push(id); },
-      transcribe: async (_id, _audio, hotwords) => { vocabularies.push(hotwords); return '测试'; },
+      transcribe: async (_id, _audio, hotwords) => { vocabularies.push(hotwords); return transcript; },
       end: id => { calls.push(id); },
     },
     { capture, clear() {}, async insert(text, original) { writes.push([text, original]); return answer; } },
@@ -41,6 +41,35 @@ test('dictation keeps one hotword snapshot across draft and final recognition un
   const text = await controller.transcribe(second, audio);
   await controller.complete(second, text);
   assert.deepEqual(vocabularies.map(vocabulary => vocabulary[0].aliases), [['欧诺桑'], ['欧诺桑'], ['欧诺桑', '欧诺森']]);
+});
+
+test('multilingual dictation applies saved mistakes before sentence or streaming writes without the Chinese/English decoder', async () => {
+  for (const timing of ['sentence', 'streaming'] as const) {
+    const { controller, vocabularies, writes } = setup(undefined, '最好有个高保珍。welink，we link，we linked。');
+    const words = [{ text: '高保真', aliases: ['高保珍'] }, { text: 'WeLink', aliases: ['we link'] }];
+    controller.toggle(undefined, timing, words, undefined, 'aliases');
+    const id = controller.snapshot().sessionId!;
+    assert.equal(controller.snapshot().hotwordsActive, true);
+    words[0].aliases.length = 0;
+    controller.recording(id);
+    const text = await controller.transcribe(id, new Uint8Array());
+    assert.equal(text, '最好有个高保真。welink，WeLink，we linked。');
+    assert.deepEqual(vocabularies, [[]]);
+    if (timing === 'streaming') await controller.writeProgress(id, text);
+    await controller.complete(id, text);
+    assert.deepEqual(writes, [[text, true]]);
+  }
+});
+
+test('a standard spelling alone does not delay multilingual streaming or guess homophones', async () => {
+  const { controller, vocabularies } = setup(undefined, '最好有个高保珍。');
+  controller.toggle(undefined, 'streaming', [{ text: '高保真', aliases: [] }], undefined, 'aliases');
+  assert.equal(controller.snapshot().hotwordsActive, false);
+  const id = controller.snapshot().sessionId!;
+  const text = await controller.transcribe(id, new Uint8Array());
+  assert.equal(text, '最好有个高保珍。');
+  assert.deepEqual(vocabularies, [[]]);
+  await controller.complete(id, text);
 });
 
 test('starting audio does not wait for either the original caret or the speech worker', async () => {
@@ -256,6 +285,17 @@ for (const timing of ['sentence', 'streaming'] as const) {
     assert.equal(controller.snapshot().pending, '');
   });
 }
+
+test('an unavailable write after capture does not report a moved caret', async () => {
+  const { controller, writes, next } = setup();
+  controller.toggle();
+  next('unavailable');
+  await controller.complete(controller.snapshot().sessionId!, '留在气泡。');
+  assert.equal(controller.snapshot().pending, '留在气泡。');
+  assert.doesNotMatch(controller.snapshot().message, /光标已移动/);
+  assert.match(controller.snapshot().message, /写入当前光标/);
+  assert.deepEqual(writes, [['留在气泡。', true]]);
+});
 
 test('moved target leaves a recoverable transcript and blocks update installation', async () => {
   const { controller, writes, clipboard, next } = setup();

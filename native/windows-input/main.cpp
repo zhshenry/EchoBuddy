@@ -267,6 +267,11 @@ static bool isSelectedExcelCell(IUIAutomationElement* element) {
         SUCCEEDED(item->get_CurrentIsSelected(&selected)) && selected;
 }
 
+static bool sameFocus(const Target& first, const Target& second) {
+    return first.foreground && first.foreground == second.foreground &&
+        first.process == second.process && first.focus == second.focus;
+}
+
 static Target capture(IUIAutomation* automation, DWORD appPid, CaptureMode mode = CaptureMode::automatic,
     ChatTargetWatch* watch = nullptr, DictationShortcut shortcut = {}) {
     GUITHREADINFO info{};
@@ -296,6 +301,22 @@ static Target capture(IUIAutomation* automation, DWORD appPid, CaptureMode mode 
         return target.usesClipboard() ? target : Target{};
     }
     if (!enabledTextTarget(target.element.Get())) return {};
+    // Chromium may expose only an unfocused hosting pane on the first UIA query.
+    // Resolve the initial focus once more, keeping the input watch and original HWNDs.
+    if (watch && ownsFocus && windowClassIs(target.foreground, L"Chrome_WidgetWin_1")) {
+        CONTROLTYPEID kind = 0;
+        BOOL focused = TRUE;
+        if (SUCCEEDED(target.element->get_CurrentControlType(&kind)) && kind == UIA_PaneControlTypeId &&
+            SUCCEEDED(target.element->get_CurrentHasKeyboardFocus(&focused)) && !focused &&
+            belongsToWindow(target.element.Get(), target)) {
+            Sleep(80);
+            if (!watch->unchanged() || !sameFocus(target, foregroundTarget(appPid, info)) ||
+                FAILED(automation->GetFocusedElement(&target.element)) || !target.element ||
+                !enabledTextTarget(target.element.Get()) || !belongsToWindow(target.element.Get(), target) ||
+                FAILED(target.element->get_CurrentHasKeyboardFocus(&focused)) || !focused ||
+                !sameFocus(target, foregroundTarget(appPid, info)) || !watch->unchanged()) return {};
+        }
+    }
     if (excel && windowClassIs(target.focus, L"EXCEL7") && isSelectedExcelCell(target.element.Get()) &&
         captureWindowCaret(target, info)) {
         target.excelCell = true;
@@ -317,11 +338,6 @@ static Target capture(IUIAutomation* automation, DWORD appPid, CaptureMode mode 
         target.paste = PasteMode::editable;
     if (target.usesClipboard() && editable == Editability::writable && !target.selection) captureWindowCaret(target, info);
     return target;
-}
-
-static bool sameFocus(const Target& first, const Target& second) {
-    return first.foreground && first.foreground == second.foreground &&
-        first.process == second.process && first.focus == second.focus;
 }
 
 static bool sameElement(IUIAutomation* automation, IUIAutomationElement* first, IUIAutomationElement* second) {
@@ -795,14 +811,26 @@ struct SpeechCapture {
         ticket = GUID_NULL;
         return false;
     }
-    speech::Reply write(IUIAutomation* automation, DWORD appPid, const ChatTargetWatch& watch, const std::wstring& text) {
+    speech::Reply write(IUIAutomation* automation, DWORD appPid, const ChatTargetWatch& watch,
+        const std::wstring& text, const char*& reason) {
+        reason = "moved-focus";
         const auto until = GetTickCount64() + 1500;
         while (modifiersDown()) {
-            if (GetForegroundWindow() != target.foreground || GetTickCount64() >= until) return speech::Reply::moved;
+            if (GetForegroundWindow() != target.foreground) return speech::Reply::moved;
+            if (GetTickCount64() >= until) { reason = "moved-modifiers"; return speech::Reply::moved; }
             Sleep(10);
         }
         auto current = speechTarget(automation, appPid);
-        if (!watch.editorUnchanged() || !sameEditor(automation,target,current)) return speech::Reply::moved;
+        // Retry a missing UIA element once, before sending anything. Never replace the saved TSF range.
+        if (target.element && !current.element && sameFocus(target, current) && watch.editorUnchanged()) {
+            Sleep(40);
+            current = speechTarget(automation, appPid);
+        }
+        if (!sameFocus(target, current)) return speech::Reply::moved;
+        if (!watch.editorUnchanged()) { reason = "moved-watch"; return speech::Reply::moved; }
+        if (!sameEditor(automation, target, current)) { reason = "moved-editor"; return speech::Reply::moved; }
+        if (!watch.editorUnchanged()) { reason = "moved-watch"; return speech::Reply::moved; }
+        reason = "moved-range";
         if (target.nativeEdit && (!current.nativeEdit || target.selectionStart != current.selectionStart ||
             target.selectionEnd != current.selectionEnd)) return speech::Reply::moved;
         return speech::ask(target.foreground,target.focus,ticket,speech::Operation::write,text);
@@ -970,13 +998,14 @@ int main(int argc, char** argv) {
             } else if (command.rfind("insert ", 0) == 0) {
                 Target next;
                 const auto text = decodeText(command.substr(7));
+                const char* reason = "moved";
                 const auto outcome = speechCapture.ticket == GUID_NULL || text.empty() ? speech::Reply::unsupported :
-                    speechCapture.write(automation.Get(), appPid, watch, text);
+                    speechCapture.write(automation.Get(), appPid, watch, text, reason);
                 observation = outcome == speech::Reply::written ? speechCapture : SpeechCapture{};
                 speechCapture = {};
                 if (outcome == speech::Reply::written) response = "written-tsf";
                 else if (outcome == speech::Reply::uncertain) response = "partial";
-                else if (outcome == speech::Reply::moved) response = "moved";
+                else if (outcome == speech::Reply::moved) response = reason;
                 else response = insertText(automation.Get(), appPid, &saved, text, watch,
                     streaming && saved.paste != PasteMode::guarded ? &next : nullptr);
                 saved = std::move(next);

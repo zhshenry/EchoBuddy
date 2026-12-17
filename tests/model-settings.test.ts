@@ -316,11 +316,13 @@ test('short dictation is held only for unconfigured tidy or translate, and the t
   assert.ok(answer.indexOf('if (result.textMode && !oneOff)') < answer.indexOf("toggle('original')"));
 });
 
-test('settings navigation puts AI 模型 after 语音 and moves the model form off the voice page', async () => {
+test('settings keep the hotword library and model form off the voice page', async () => {
   const view = await mount(createElement(SettingsWindow, snapshot()));
   try {
     const labels = [...document.querySelectorAll('.settings-sidebar button')].map(item => item.textContent?.trim());
-    assert.deepEqual(labels, ['语音', 'AI 模型', '会议记录', '个性化', '快捷键', '版本更新', '问题反馈']);
+    assert.deepEqual(labels, ['语音', '热词库', 'AI 模型', '会议记录', '个性化', '快捷键', '版本更新', '问题反馈']);
+    assert.equal(document.querySelector('#hotword-title'), null);
+    assert.equal(resolveSettingsPage('hotwords'), 'hotwords');
     assert.equal(document.body.textContent?.includes('接口协议'), false);
     assert.equal(document.body.textContent?.includes(MODEL_PAGE_DESCRIPTION), false);
     assert.match(document.body.textContent ?? '', /文字处理/);

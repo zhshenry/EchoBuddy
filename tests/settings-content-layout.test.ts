@@ -22,7 +22,7 @@ test('settings content reserves a vertical gutter and cannot scroll sideways', (
 });
 
 test('settings content rows and previews shrink or wrap instead of widening the page', () => {
-  const rows = rule('.settings-content :is(.key-button, .keys, .update .row, .hotword-list > li, .hotword-controls, .speaker-heading, .speaker-actions)');
+  const rows = rule('.settings-content :is(.key-button, .keys, .update .row, .hotword-controls, .speaker-heading, .speaker-actions)');
   assert.match(rows, /flex-wrap:\s*wrap/);
   assert.match(rows, /min-width:\s*0/);
   assert.match(rows, /max-width:\s*100%/);

@@ -41,7 +41,7 @@ export type OverlayDock = {
   layout: { compact: DockBounds; expanded: DockBounds };
   motion?: number;
 } | null;
-export const SETTINGS_PAGES = ['voice', 'model', 'appearance', 'shortcuts', 'updates', 'meetings', 'feedback'] as const;
+export const SETTINGS_PAGES = ['voice', 'hotwords', 'model', 'appearance', 'shortcuts', 'updates', 'meetings', 'feedback'] as const;
 export type SettingsPage = typeof SETTINGS_PAGES[number];
 
 export interface SettingsDestination {
