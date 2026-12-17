@@ -5,7 +5,7 @@ import type { RecognitionLanguage } from '../../shared/speech-contracts';
 import { useLearning, WordLearningPanel } from './WordLearning';
 
 type Edit = { original?: string; text: string; aliases: string };
-type Filter = '全部热词' | '待确认' | '未设误写';
+type Filter = '全部热词' | '待确认';
 
 export function HotwordSettings({ languages }: { languages: RecognitionLanguage[] }) {
   const desktop = window.echoBuddy;
@@ -62,15 +62,14 @@ export function HotwordSettings({ languages }: { languages: RecognitionLanguage[
 
   const full = supportsHotwords(languages);
   const words = hotwords ?? [];
-  const missing = words.filter(word => !word.aliases.length);
-  const counts = { 全部热词: words.length, 待确认: learning.candidates.length, 未设误写: missing.length };
+  const counts = { 全部热词: words.length, 待确认: learning.candidates.length };
   const key = hotwordKey(query.trim().normalize('NFC'));
   const matches = (text: string) => hotwordKey(text).includes(key);
-  const visible = filter === '待确认' ? [] : (filter === '未设误写' ? missing : words)
+  const visible = filter === '待确认' ? [] : words
     .filter(word => !key || matches(word.text) || word.aliases.some(matches));
   const candidates = filter === '待确认' ? learning.candidates.filter(pair => matches(pair.text) || matches(pair.wrong)) : [];
   const empty = !hotwords ? error || '正在读取热词…' : key ? '没有匹配的词条' :
-    filter === '待确认' ? '暂无待确认的纠错' : filter === '未设误写' ? '没有未设误写的热词' : '暂无热词，点击「添加热词」保存常用词语。';
+    filter === '待确认' ? '暂无待确认的纠错' : '暂无热词，点击「添加热词」保存常用词语。';
 
   return <section className="hotword-library" aria-labelledby="hotword-title">
     <div className="row hotword-heading">
@@ -84,22 +83,20 @@ export function HotwordSettings({ languages }: { languages: RecognitionLanguage[
         {(Object.keys(counts) as Filter[]).map(name => <button key={name} type="button" aria-pressed={filter === name}
           onClick={() => setFilter(name)}>{name}<span>{counts[name]}</span></button>)}
       </div>
-      <label><MagnifyingGlass size={16} /><input type="search" aria-label="搜索标准写法或常见误写"
-        placeholder="搜索标准写法或常见误写" value={query} onChange={event => setQuery(event.target.value)} /></label>
+      <label><MagnifyingGlass size={16} /><input type="search" aria-label="搜索热词"
+        placeholder="搜索热词" value={query} onChange={event => setQuery(event.target.value)} /></label>
     </div>
     {hotwords && error && !edit && <p className="hotword-error" role="alert">{error}</p>}
     <WordLearningPanel state={learning} candidates={candidates} />
     {visible.length > 0 && <div className="hotword-list" ref={list}>
       <table aria-label="已保存的热词">
-        <thead><tr><th>标准写法</th><th>常见误写</th><th>当前状态</th><th>操作</th></tr></thead>
+        <thead><tr><th>热词</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>{visible.map((word, index) => {
           const mapped = word.aliases.length > 0;
-          const aliases = word.aliases.join('、');
           const menu = 'hotword-menu-' + index;
           return <tr key={word.text}>
             <td title={word.text}>{word.text}</td>
-            <td title={aliases}>{aliases || <span>未填写</span>}</td>
-            <td><small data-active={full || mapped}>{full ? mapped ? '识别与纠错' : '优先识别' : mapped ? '纠错已启用' : '暂不生效'}</small></td>
+            <td><small data-active={full || mapped}>{full ? '已启用' : mapped ? '仅纠错' : '已保存'}</small></td>
             <td>
               <button type="button" aria-label={`编辑 ${word.text}`} title="编辑" disabled={saving} onClick={() => {
                 setError(''); setEdit({ original: word.text, text: word.text, aliases: word.aliases.join('\n') });
@@ -116,8 +113,8 @@ export function HotwordSettings({ languages }: { languages: RecognitionLanguage[
     </div>}
     {!visible.length && !candidates.length && <p className="hotword-empty" role="status">{empty}</p>}
     <footer><Info size={15} /><span className="hotword-status" role="status">{full
-      ? '热词识别已启用，短听写会优先识别热词并纠正已填写的误写。'
-      : `当前语言组合仅支持误写纠正，已启用 ${words.length - missing.length} 个热词。`}</span>
+      ? '短听写会自动识别所选的普通话或英语片段，优先使用热词。'
+      : '选择普通话或英语即可优先识别热词。其他语言仍会应用已保存的纠错。'}</span>
       <button type="button" onClick={() => void desktop.openSettings('voice')}>识别语言<CaretRight size={12} /></button>
     </footer>
     {edit && <dialog className="learning-dialog hotword-editor" ref={dialog} aria-labelledby="hotword-edit-title"
@@ -128,9 +125,11 @@ export function HotwordSettings({ languages }: { languages: RecognitionLanguage[
       <form onSubmit={save}>
         <label>标准写法<input autoFocus value={edit.text} placeholder="例如：高保真" readOnly={saving}
           onChange={event => setEdit({ ...edit, text: event.target.value })} /></label>
-        <label>常见误写（选填）<textarea rows={3} placeholder="例如：高保珍，每行一种" value={edit.aliases} readOnly={saving}
-          onChange={event => setEdit({ ...edit, aliases: event.target.value })} /></label>
-        {!full && <p className="settings-note">当前语言组合下，填写常见误写后才能生效。</p>}
+        <details>
+          <summary>高级选项</summary>
+          <label>常见误写（选填）<textarea rows={3} placeholder="例如：高保珍，每行一种" value={edit.aliases} readOnly={saving}
+            onChange={event => setEdit({ ...edit, aliases: event.target.value })} /></label>
+        </details>
         {error && <p className="hotword-error" role="alert">{error}</p>}
         <footer><button type="button" disabled={saving} onClick={closeEditor}>取消</button>
           <button type="submit" disabled={!edit.text.trim() || saving}>保存</button></footer>

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inspectReleaseFiles } from './release-assets.mjs';
+import { cleanupPublishedRelease } from './release-cleanup.mjs';
 import { compareVersions, publicationVersion } from './release-version.mjs';
 import { latestPublishedRc, releaseRepository, verifyStablePackages } from './release-source.mjs';
 
@@ -56,6 +57,12 @@ export async function publishRelease({ root, run, stable = false, notes }) {
     throw new Error('草稿资产校验失败，未公开发布；请检查草稿，不要覆盖已发布文件。');
   }
   gh(['release', 'edit', tag, '--repo', releaseRepository, '--draft=false', `--prerelease=${parsed.prerelease}`, `--latest=${!parsed.prerelease}`]);
+  try {
+    const published = JSON.parse(gh(['api', `repos/${releaseRepository}/releases/tags/${tag}`]));
+    await cleanupPublishedRelease(root, parsed, assets, published, releases);
+  } catch (error) {
+    console.warn('发布命令已成功，本地清理未完成。请检查公开资产和本地文件，勿重复发布。', error.message);
+  }
   return { tag, commit, prerelease: parsed.prerelease, assets };
 }
 

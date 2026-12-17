@@ -106,31 +106,40 @@ void (async () => {
     pass('manual confirmation does not reinsert text into the application', writes.length === 1);
     pass('learning storage contains only the word pair and no complete transcript', !fs.readFileSync(path.join(user, 'word-learning.json'), 'utf8').includes(raw));
     await evaluate(settings, 'window.echoBuddy.toggleLanguage("ja")');
-    await until(() => evaluate(settings, 'document.querySelector(".hotword-status")?.textContent.includes("仅支持误写纠正")'));
+    await until(() => evaluate(settings, 'document.querySelector(".hotword-list small")?.textContent==="已启用"'));
     pass('learned aliases stay active when additional languages are selected', !await evaluate(settings, 'document.querySelector(".learning-receipt").textContent.includes("请将识别语言")'));
     await evaluate(settings, 'window.echoBuddy.toggleLanguage("ja")');
     await click(settings, '.learning-receipt button', '撤销');
     pass('undo removes only the newly created word through production storage', (await words(settings)).length === 0 && JSON.parse(fs.readFileSync(path.join(user, 'settings.json'), 'utf8')).hotwords.length === 0);
     for (const language of ['ja', 'ko', 'yue']) await evaluate(settings, `window.echoBuddy.toggleLanguage("${language}")`);
     for (const text of ['welink', '高保真']) await evaluate(settings, `window.echoBuddy.saveHotword({text:"${text}",aliases:[]})`);
-    await until(() => evaluate(settings, 'document.querySelector(".hotword-status")?.textContent.includes("已启用 0 个热词")'));
+    await until(() => evaluate(settings, 'document.querySelectorAll(".hotword-list small[data-active=true]").length===2'));
+    pass('standard spellings are active with all five languages and no mistakes', await evaluate(settings,
+      '[...document.querySelectorAll(".hotword-list small")].every(el=>el.textContent==="已启用") && document.querySelectorAll(".hotword-list th").length===3'));
     settings.setContentSize(960, 650);
     await shot(settings, '06-all-languages-before.png');
     await click(settings, '[aria-label="编辑 高保真"]');
+    pass('advanced spelling corrections start collapsed', await evaluate(settings, 'document.querySelector(".hotword-editor details")?.open===false'));
+    await shot(settings, '11-simple-editor.png');
+    await click(settings, '.hotword-editor summary');
     await evaluate(settings, `(()=>{const e=document.querySelector('.hotword-editor textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,'高保珍');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
     await shot(settings, '10-library-edit.png');
     await click(settings, '.hotword-editor button', '保存');
-    await until(() => evaluate(settings, 'document.querySelector(".hotword-status")?.textContent.includes("已启用 1 个热词")'));
+    await until(async () => (await words(settings)).find(word => word.text === '高保真')?.aliases.includes('高保珍'));
     await shot(settings, '07-all-languages-after.png');
-    global.__fixtureSpeech.transcribe = async (_id, _audio, words) => { assert.deepEqual(words, []); return '最好有个高保珍。'; };
+    global.__fixtureSpeech.transcribe = async (_id, _audio, words, languages) => {
+      assert.equal(languages.length, 5);
+      assert.deepEqual(words.find(word => word.text === '高保真')?.aliases, ['高保珍']);
+      return '最好有个高保真。';
+    };
     global.__tested.toggle('original');
     const dictation = global.__tested.dictation, id = dictation.snapshot().sessionId;
     const corrected = await dictation.transcribe(id, new Uint8Array());
     await dictation.complete(id, corrected);
-    pass('all five languages correct the saved alias in short dictation without enabling automatic observation',
+    pass('all five languages forward vocabulary and write the speech result without enabling automatic observation',
       writes.at(-1) === '最好有个高保真。' && !(await learning(settings)).watching);
     for (const language of ['ja', 'ko', 'yue']) await evaluate(settings, `window.echoBuddy.toggleLanguage("${language}")`);
-    await until(() => evaluate(settings, 'document.querySelector(".hotword-status")?.textContent.includes("热词识别已启用")'));
+    await until(() => evaluate(settings, 'document.querySelectorAll(".hotword-list small[data-active=true]").length===2'));
     await shot(settings, '08-bilingual.png');
     for (const text of ['welink', '高保真']) await evaluate(settings, `window.echoBuddy.deleteHotword("${text}")`);
     await utterance(raw, '我们请楼宇晨来开会。');
@@ -197,8 +206,7 @@ void (async () => {
       pass('search finds '+query, await evaluate(settings, 'document.querySelector(".hotword-list td")?.textContent') === expected);
     }
     await fill(settings, '.hotword-tools input', '');
-    await click(settings, '.hotword-tools button:nth-child(3)');
-    pass('missing aliases filter is independent of language', await evaluate(settings, 'document.querySelectorAll(".hotword-list tbody tr").length===16'));
+    pass('only library and pending approval filters remain', await evaluate(settings, 'document.querySelectorAll(".hotword-tools button").length===2'));
     settings.setContentSize(760, 520);
     global.__tested.saveHotwords(Array.from({length:1000}, (_,i) => ({ text:'长词条测试'.repeat(5)+i, aliases:['常见误写'.repeat(6)+i] })));
     await click(settings, '.hotword-tools button:first-child');

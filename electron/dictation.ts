@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { SHORT_DICTATION_MAX_SECONDS, type DictationState, type WriteTiming } from '../shared/desktop';
-import type { Hotword } from '../shared/hotwords';
+import { RECOGNITION_LANGUAGES, type RecognitionLanguage } from '../shared/speech-contracts';
+import { supportsHotwords, type Hotword } from '../shared/hotwords';
 import { spellingCorrection } from './speech/hotwords';
 import type { SpeechEngine } from './speech/engine';
 import type { CaptureResult, WindowsInput, WriteResult } from './windows-input';
@@ -11,7 +12,7 @@ import type { LearningTranscript } from '../shared/word-learning';
 
 type Streaming = { written: string; writes: Promise<void>; failure?: Exclude<WriteResult, 'written'> };
 type Session = { id: string; target: Promise<CaptureResult>; completing: boolean; hotwords: readonly Hotword[]; stopTimer?: NodeJS.Timeout; stream?: Streaming;
-  correctAliases?: (text: string) => string; processor?: DictationProcessor; abort?: AbortController; useOriginal?: boolean };
+  languages: readonly RecognitionLanguage[]; correctAliases?: (text: string) => string; processor?: DictationProcessor; abort?: AbortController; useOriginal?: boolean };
 
 export class Dictation {
   private state: DictationState = { phase: 'idle', sessionId: null, recordingStartedAt: null, hotwordsActive: false, pending: '', message: '', reveal: 0, clearRevision: 0 };
@@ -31,7 +32,7 @@ export class Dictation {
   blocksInstall(): boolean { return this.state.phase !== 'idle' || this.writing || !!this.state.pending; }
 
   toggle(shortcut?: string, timing: WriteTiming = 'sentence', hotwords: readonly Hotword[] = [], processor?: DictationProcessor,
-    hotwordMode: 'full' | 'aliases' = 'full'): void {
+    languages: readonly RecognitionLanguage[] = RECOGNITION_LANGUAGES): void {
     if (this.state.phase === 'finishing' || this.writing) return;
     if (this.session) {
       clearTimeout(this.session.stopTimer);
@@ -41,14 +42,15 @@ export class Dictation {
     }
     const id = randomUUID();
     const streaming = timing === 'streaming';
-    const vocabulary = hotwordMode === 'full' ? structuredClone(hotwords) : [];
-    const correctAliases = hotwordMode === 'aliases' && hotwords.some(word => word.aliases.length)
+    const enabled = supportsHotwords(languages);
+    const vocabulary = enabled ? structuredClone(hotwords) : [];
+    const correctAliases = !enabled && hotwords.some(word => word.aliases.length)
       ? spellingCorrection(hotwords, 'aliases') : undefined;
     this.recognized?.();
     recordFeedbackEvent({ stage: 'dictation:start', status: timing, operationId: id });
     this.session = {
       id, target: this.input.capture(shortcut, streaming).catch(() => 'unavailable' as const), completing: false,
-      hotwords: vocabulary, correctAliases,
+      hotwords: vocabulary, languages: [...languages], correctAliases,
       stream: streaming ? { written: '', writes: Promise.resolve() } : undefined,
       processor: streaming ? undefined : processor,
     };
@@ -68,8 +70,8 @@ export class Dictation {
 
   async transcribe(id: string, audio: Uint8Array): Promise<string> {
     if (id !== this.session?.id || this.session.completing) throw new Error('本次听写已结束。');
-    const { hotwords, correctAliases } = this.session;
-    const text = await this.engine.transcribe(id, audio, hotwords);
+    const { hotwords, languages, correctAliases } = this.session;
+    const text = await this.engine.transcribe(id, audio, hotwords, languages);
     return correctAliases ? correctAliases(text) : text;
   }
 

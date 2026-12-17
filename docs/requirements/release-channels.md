@@ -46,6 +46,14 @@ npm run release:publish -- --notes release/release-notes.md
 
 发布工具要求干净工作区、已推送的精确提交，并绑定该 SHA 创建 Release。构建保存本地 build.json，把候选提交、源码干净状态与四项资产哈希绑定，发布时再次验证，防止同版本旧安装包混入。重复版本被拒绝；修改已公开的 RC 时递增序号，不覆盖原包。RC 不取代 GitHub Latest，普通用户继续只看到正式版。
 
+### 本地文件保留
+
+`npm run release:publish` 公开后会再次读取 GitHub 发行记录，核对通道和四项资产。核对失败会提示并保留本地文件，先检查线上状态，避免重复发布。直接使用 GitHub 网页或 `gh release edit` 不会触发本地清理。
+
+- 本次通道保留最新安装包、更新文件和构建记录，另一通道保持原样。旧安装包及其 blockmap 必须同时与对应公开版本的大小和 SHA256 匹配，才从该通道的 installer、build 和历史 archive 中删除。保留历史校验清单，清掉 build 中本次已核对的副本及版本一致的 win-unpacked。
+- 本地安装验收资料放在 `release/qa-v<版本>`。发布时检查该目录或其 `ci-proof` 下的 `installer-proof.json`，版本、安装包 SHA256 和卸载成功记录匹配后，清理 `installer-payload` 和 Chromium 缓存。保留报告、日志和截图。
+- 同时清理 `release/input-validation` 和 `release/word-learning-validation` 的 Chromium 缓存。不会扫描仓库外的验收目录或用户配置目录。
+
 CI 提供手动触发的 `RC build and checks` 工作流，接受冻结 RC tag，只读检出，回归、构建与安装包生成各执行一次，上传四项资产和 build.json。它不公开 Release、不写仓库；公开发布由显式的本地发布命令完成。
 
 ## 转正式

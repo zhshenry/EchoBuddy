@@ -1,7 +1,7 @@
 import type { Hotword } from '../../shared/hotwords';
 import type { MeetingRecognition } from '../../shared/meeting-contracts';
 import type { SpeakerLine } from '../../shared/speaker-contracts';
-import type { SpeechLanguage, SpeechResult } from '../../shared/speech-contracts';
+import type { RecognitionLanguage, SpeechLanguage, SpeechResult } from '../../shared/speech-contracts';
 
 export interface MeetingCandidate {
   group: number | null;
@@ -17,7 +17,7 @@ export interface MeetingChunk {
 }
 
 export type SpeechOperation =
-  | { type: 'transcribe'; language: SpeechLanguage; hotwords: readonly Hotword[] }
+  | { type: 'transcribe'; language: SpeechLanguage; hotwords: readonly Hotword[]; languages?: readonly RecognitionLanguage[] }
   | { type: 'embedding'; meeting?: boolean }
   | { type: 'meeting'; language: SpeechLanguage }
   | { type: 'speakers'; voiceprint: number[] | null };

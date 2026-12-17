@@ -512,15 +512,13 @@ input.inline-name-control:focus { outline: 2px solid var(--acc-deep); }
 .hotword-list th {
   position: sticky; top: 0; height: 34px; background: #f7f8f9; color: var(--muted); font-size: var(--secondary-text-size); font-weight: 400;
 }
-.hotword-list th:first-child { width: 26%; }
-.hotword-list th:nth-child(3) { width: 22%; }
+.hotword-list th:nth-child(2) { width: 26%; }
 .hotword-list th:last-child { width: 92px; }
 .hotword-list :is(th, td) { padding: 0 14px; border-bottom: 1px solid #eff0f2; }
 .hotword-list td { height: 49px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .hotword-list tr:hover td { background: #fafafb; }
 .hotword-list td:first-child { font-size: var(--body-size); font-weight: var(--semibold); }
-.hotword-list td:nth-child(2) { color: #51575d; }
-.hotword-list td span, .hotword-list small, .hotword-list button { color: var(--muted); }
+.hotword-list small, .hotword-list button { color: var(--muted); }
 .hotword-list small { display: flex; align-items: center; gap: 6px; font-size: var(--secondary-text-size); }
 .hotword-list small::before { content: ''; width: 6px; height: 6px; background: #acb2ba; border-radius: 50%; }
 .hotword-list small[data-active=true] { color: #267653; }
@@ -549,10 +547,12 @@ input.inline-name-control:focus { outline: 2px solid var(--acc-deep); }
   .hotword-tools { margin: 14px 0; }
   .hotword-tools label { max-width: none; }
   .hotword-list :is(th, td) { padding: 0 6px; }
-  .hotword-list th:nth-child(3) { width: 90px; }
+  .hotword-list th:nth-child(2) { width: 90px; }
   .hotword-list th:last-child { width: 72px; }
 }
 .hotword-error { margin: 6px 0 0; color: var(--acc-deep); font-size: var(--caption-size); }
+.hotword-editor summary { margin-top: 14px; cursor: pointer; font-size: var(--control-text-size); color: var(--muted); }
+.hotword-editor summary:hover { color: var(--acc-deep); }
 .segmented-options {
   --segment-gap: 2px;
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--segment-gap);

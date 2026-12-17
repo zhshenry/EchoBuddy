@@ -9,8 +9,8 @@ import type { Hotword } from '../../shared/hotwords';
 import { joinDictation } from '../../shared/dictation-text';
 import { decodeSpeechWave, isShortNoise, validateSpeechWave } from '../../shared/speech-audio';
 import { VOICEPRINT_MIN_VOICE_SECONDS } from '../../shared/speaker-contracts';
-import { SPEECH_SAMPLE_RATE as rate } from '../../shared/speech-contracts';
-import { applyHotwords, hotwordSpelling } from './hotwords';
+import { RECOGNITION_LANGUAGES, SPEECH_SAMPLE_RATE as rate, type RecognitionLanguage } from '../../shared/speech-contracts';
+import { applyHotwords, hotwordLanguage, hotwordSpelling, spellingCorrection } from './hotwords';
 import {
   buildSpeakerSpans, cosine, labelSpeakerGroups, meetingSpeakerForUtterance, minimumMeetingVoiceSamples,
   normalizeVoiceprint, type DiarizedSegment, type SpeakerSpan,
@@ -113,9 +113,13 @@ async function initialize(): Promise<void> {
     return hotwordRecognizer.model;
   }
 
-  function recognizeWithHotwords(samples: Float32Array, hotwords: readonly Hotword[], model?: OnlineRecognizer): string {
-    const original = recognize(samples);
+  async function recognizeWithHotwords(samples: Float32Array, hotwords: readonly Hotword[], languages: readonly RecognitionLanguage[]) {
+    const decoded = decode(samples);
+    const original = decoded.text.trim();
     if (!original || !hotwords.length) return original;
+    const language = hotwordLanguage(decoded.lang, languages);
+    if (!language) return spellingCorrection(hotwords, 'aliases')(original);
+    const model = await prepareHotwords(hotwords);
     let biased = '';
     if (model) {
       try {
@@ -127,7 +131,7 @@ async function initialize(): Promise<void> {
         biased = model.getResult(stream).text;
       } catch { /* Keep the original text available if the hotword pass fails. */ }
     }
-    return applyHotwords(original, biased, hotwords);
+    return applyHotwords(original, biased, hotwords, language);
   }
 
   const embeddingConfig = { model: join(directory, embeddingModel), numThreads: 2, provider: 'cpu', debug: 0 };
@@ -276,17 +280,17 @@ async function initialize(): Promise<void> {
           result = { type: 'meeting', chunk: await analyzeMeeting(samples) };
         } else {
           const hotwords = data.hotwords ?? [];
-          const model = hotwords.length ? await prepareHotwords(hotwords) : undefined;
-          const texts: string[] = [];
+          const clips: Float32Array[] = [];
           // Finish the last 32 ms VAD window and give short final syllables
           // 448 ms of silence to settle. This does not extend microphone time.
           const padded = new Float32Array((Math.ceil(samples.length / 512) + 14) * 512);
           padded.set(samples);
           voiced(padded, (start, clip) => {
             if (isShortNoise(clip)) return;
-            const audio = texts.length ? clip : padded.subarray(Math.max(0, start - 4800), start + clip.length);
-            texts.push(recognizeWithHotwords(audio, hotwords, model));
+            clips.push(clips.length ? clip : padded.subarray(Math.max(0, start - 4800), start + clip.length));
           }, dictationVad);
+          const texts: string[] = [];
+          for (const clip of clips) texts.push(await recognizeWithHotwords(clip, hotwords, data.languages ?? RECOGNITION_LANGUAGES));
           result = { type: 'transcribe', result: { text: joinDictation(texts), audioSeconds, inferenceSeconds: (performance.now() - started) / 1000 } };
         }
       }

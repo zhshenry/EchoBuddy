@@ -4,7 +4,7 @@ export type Hotword = { text: string; aliases: string[] };
 export type HotwordChange = { hotwords: Hotword[] } | { error: string };
 
 export function supportsHotwords(languages: readonly RecognitionLanguage[]): boolean {
-  return languages.length > 0 && languages.every(language => language === 'zh' || language === 'en');
+  return languages.some(language => language === 'zh' || language === 'en');
 }
 
 function spelling(value: unknown): string {

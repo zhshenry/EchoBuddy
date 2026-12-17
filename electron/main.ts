@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { autoUpdater } from 'electron-updater';
 import { isBotAvatar } from '../shared/bot-avatar';
 import { AVAILABLE_RECORDING_MODES, SHORTCUT_ACTIONS, SHORTCUT_NAMES, resolveSettingsPage, type LanguagePanelAnchor, type Preferences, type RecordingMode, type SettingsDestination, type SettingsPage, type ShortcutAction, type WriteTiming } from '../shared/desktop';
-import { hotwordKey, normalizeHotword, supportsHotwords, type Hotword, type HotwordChange } from '../shared/hotwords';
+import { hotwordKey, normalizeHotword, type Hotword, type HotwordChange } from '../shared/hotwords';
 import { MEETING_SOURCES, type MeetingLibrary, type MeetingSource, type MeetingSpeaker } from '../shared/meeting-contracts';
 import type { SpeakerCapture, VoiceprintEnrollment, VoiceprintId } from '../shared/speaker-contracts';
 import { RECOGNITION_LANGUAGES, type RecognitionLanguage } from '../shared/speech-contracts';
@@ -304,7 +304,9 @@ async function start() {
     if (value.phase === 'idle' && !modelPrompt && task?.textMode !== 'edit') clearTask();
     overlay.setAttention(modelPrompt || !!(value.pending || value.message || meeting.snapshot().message));
     say('dictation:state', value);
-  }, text => clipboard.writeText(text), value => wordLearning.capture(value && { ...value, observable: value.observable && supportsHotwords(saved.languages) }));
+  }, text => clipboard.writeText(text), value => wordLearning.capture(value && {
+    ...value, observable: value.observable && saved.languages.every(lang => lang === 'zh' || lang === 'en'),
+  }));
   const voiceEdit = new VoiceEdit(speech, input, () => textService.snapshot(), value => {
     const applied = task?.textMode === 'edit' && value.status === 'applied';
     if (task?.textMode === 'edit' && (value.status === 'idle' || applied)) clearTask();
@@ -404,7 +406,7 @@ async function start() {
     }
     dictation.toggle(shortcut, writeTiming, saved.hotwords, textService.prepare(textMode, saved.translationLanguage,
       [...saved.hotwords.map(word => word.text), ...speaker.listProfiles().map(profile => profile.name)]),
-      supportsHotwords(saved.languages) ? 'full' : 'aliases');
+      saved.languages);
   }
   function finishShortcut(value?: string): string | null {
     const action = editing;

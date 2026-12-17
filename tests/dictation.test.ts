@@ -10,21 +10,23 @@ import { Microphone } from '../src/audio/microphone';
 import { joinDictation, repairDictationPunctuation } from '../shared/dictation-text';
 import { isShortNoise } from '../shared/speech-audio';
 import type { Hotword } from '../shared/hotwords';
+import { RECOGNITION_LANGUAGES, type RecognitionLanguage } from '../shared/speech-contracts';
 
 function setup(capture: (shortcut?: string) => Promise<CaptureResult> = async () => 'captured', transcript = '测试') {
   const writes: [string, boolean][] = [], clipboard: string[] = [], calls: string[] = [];
   const vocabularies: (readonly Hotword[])[] = [];
+  const selections: (readonly RecognitionLanguage[] | undefined)[] = [];
   let answer: WriteResult | Promise<WriteResult> = 'written';
   const controller = new Dictation(
     {
       begin: id => { calls.push(id); },
-      transcribe: async (_id, _audio, hotwords) => { vocabularies.push(hotwords); return transcript; },
+      transcribe: async (_id, _audio, hotwords, languages) => { vocabularies.push(hotwords); selections.push(languages); return transcript; },
       end: id => { calls.push(id); },
     },
     { capture, clear() {}, async insert(text, original) { writes.push([text, original]); return answer; } },
     () => {}, text => clipboard.push(text),
   );
-  return { controller, writes, clipboard, calls, vocabularies, next: (result: WriteResult | Promise<WriteResult>) => { answer = result; } };
+  return { controller, writes, clipboard, calls, vocabularies, selections, next: (result: WriteResult | Promise<WriteResult>) => { answer = result; } };
 }
 
 test('dictation keeps one hotword snapshot across draft and final recognition until the next session', async () => {
@@ -46,11 +48,27 @@ test('dictation keeps one hotword snapshot across draft and final recognition un
   assert.deepEqual(vocabularies.map(vocabulary => vocabulary[0].aliases), [['欧诺桑'], ['欧诺桑'], ['欧诺桑', '欧诺森']]);
 });
 
-test('multilingual dictation applies saved mistakes before sentence or streaming writes without the Chinese/English decoder', async () => {
+test('all five languages forward a standard spelling without aliases for both writing modes', async () => {
+  for (const timing of ['sentence', 'streaming'] as const) {
+    const { controller, vocabularies, selections } = setup();
+    const languages = [...RECOGNITION_LANGUAGES];
+    const words = [{ text: '高保真', aliases: [] }];
+    controller.toggle(undefined, timing, words, undefined, languages);
+    assert.equal(controller.snapshot().hotwordsActive, true);
+    languages.splice(0, 2);
+    const id = controller.snapshot().sessionId!;
+    await controller.transcribe(id, new Uint8Array());
+    assert.deepEqual(vocabularies, [words]);
+    assert.deepEqual(selections, [RECOGNITION_LANGUAGES]);
+    await controller.complete(id, '测试');
+  }
+});
+
+test('selections without Mandarin or English still apply saved mistakes before sentence or streaming writes', async () => {
   for (const timing of ['sentence', 'streaming'] as const) {
     const { controller, vocabularies, writes } = setup(undefined, '最好有个高保珍。welink，we link，we linked。');
     const words = [{ text: '高保真', aliases: ['高保珍'] }, { text: 'WeLink', aliases: ['we link'] }];
-    controller.toggle(undefined, timing, words, undefined, 'aliases');
+    controller.toggle(undefined, timing, words, undefined, ['ja', 'ko', 'yue']);
     const id = controller.snapshot().sessionId!;
     assert.equal(controller.snapshot().hotwordsActive, true);
     words[0].aliases.length = 0;
@@ -64,9 +82,9 @@ test('multilingual dictation applies saved mistakes before sentence or streaming
   }
 });
 
-test('a standard spelling alone does not delay multilingual streaming or guess homophones', async () => {
+test('a standard spelling alone does not delay streaming when neither Mandarin nor English is selected', async () => {
   const { controller, vocabularies } = setup(undefined, '最好有个高保珍。');
-  controller.toggle(undefined, 'streaming', [{ text: '高保真', aliases: [] }], undefined, 'aliases');
+  controller.toggle(undefined, 'streaming', [{ text: '高保真', aliases: [] }], undefined, ['ja', 'ko']);
   assert.equal(controller.snapshot().hotwordsActive, false);
   const id = controller.snapshot().sessionId!;
   const text = await controller.transcribe(id, new Uint8Array());

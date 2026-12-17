@@ -1,16 +1,48 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyHotwords, hotwordSpelling } from '../electron/speech/hotwords';
+import { applyHotwords, hotwordLanguage, hotwordSpelling } from '../electron/speech/hotwords';
 import { normalizeHotword, supportsHotwords } from '../shared/hotwords';
 import { RECOGNITION_LANGUAGES } from '../shared/speech-contracts';
 
-test('hotwords are enabled only for exclusively Mandarin and English selections', () => {
+test('mixed selections allow hotwords only on detected and selected Mandarin or English segments', () => {
   assert.equal(supportsHotwords(['zh']), true);
   assert.equal(supportsHotwords(['en']), true);
   assert.equal(supportsHotwords(['zh', 'en']), true);
-  assert.equal(supportsHotwords(RECOGNITION_LANGUAGES), false);
-  assert.equal(supportsHotwords(['zh', 'yue']), false);
+  assert.equal(supportsHotwords(RECOGNITION_LANGUAGES), true);
+  assert.equal(supportsHotwords(['zh', 'yue']), true);
+  assert.equal(supportsHotwords(['ja', 'ko', 'yue']), false);
   assert.equal(supportsHotwords([]), false);
+  assert.equal(hotwordLanguage('<|zh|>', RECOGNITION_LANGUAGES), 'zh');
+  assert.equal(hotwordLanguage('<|en|>', ['en', 'ja']), 'en');
+  assert.equal(hotwordLanguage('zh', ['zh']), 'zh');
+  assert.equal(hotwordLanguage('zh', ['en', 'ja']), undefined);
+  for (const lang of ['<|ja|>', 'ko', '<|yue|>', 'auto', undefined])
+    assert.equal(hotwordLanguage(lang, RECOGNITION_LANGUAGES), undefined);
+});
+
+test('standard spelling alone fixes a unique contextual Mandarin homophone even with noisy biased output', () => {
+  const words = [{ text: '高保真', aliases: [] }];
+  for (const text of ['高保珍', '高保针', '高保贞']) {
+    assert.equal(applyHotwords('最好有个' + text + '。', '', words), '最好有个高保真。');
+  }
+  assert.equal(applyHotwords('帮我画一张高保珍原形图。', '帮我画画一张高宝宝珍珍珍M原原型图', words), '帮我画一张高保真原形图。');
+  assert.equal(applyHotwords('请把高宝珍设计稿发给我。', '请把高保真CE设设计稿发给我', words), '请把高保真设计稿发给我。');
+  assert.equal(applyHotwords('需要知识图普。', '', [{ text: '知识图谱', aliases: [] }]), '需要知识图谱。');
+});
+
+test('uncertain matches, names, other saved spellings and explicit corrections win over guesses', () => {
+  const words = [{ text: '高保真', aliases: [] }];
+  for (const text of ['请联系高保珍女士。', '高保珍是我的同事。', '高保，珍贵。', '最好有个高保珍品。', '需要高保镇。'])
+    assert.equal(applyHotwords(text, '', words), text);
+  assert.equal(applyHotwords('联系一下高宝珍女士。', '联系一下高保真正珍女士', words), '联系一下高宝珍女士。');
+  assert.equal(applyHotwords('市场价格上涨。', '市长价格上涨', [{ text: '市长', aliases: [] }]), '市场价格上涨。');
+  assert.equal(applyHotwords('请画个流程图。', '请画个高保真', words), '请画个流程图。');
+  assert.equal(applyHotwords('最好有个高保珍。', '', words, 'en'), '最好有个高保珍。');
+  assert.equal(applyHotwords('请发给高保珍。', '', words), '请发给高保珍。');
+  assert.equal(applyHotwords('请用高保珍版。', '', [...words, { text: '定稿', aliases: ['高保珍版'] }]), '请用定稿。');
+  for (const other of ['高保珍', '高保针'])
+    assert.equal(applyHotwords('画个高保珍。', '画个高保真', [...words, { text: other, aliases: [] }]), '画个高保珍。');
+  assert.equal(applyHotwords('画个高保珍。', '画个高保真', [...words, { text: '演示图', aliases: ['高保珍'] }]), '画个演示图。');
 });
 
 test('the decoder receives a phonetic spelling and storage retains the user’s display spelling', () => {
