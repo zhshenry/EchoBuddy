@@ -119,6 +119,42 @@ test('network change events bypass cached detection and update the preview witho
   assert.equal(probes.length, count);
 });
 
+test('rechecking hides previous handoff details and a saved manual preference never forces a login or send', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'feedback-network-recheck-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const service = new FeedbackService(directory, 'echobuddy', 'test', async () => { throw new Error('must not send'); });
+  service.prepare('手动选择测试', 'settings-feedback');
+  let reads = 0, logins = 0, sends = 0;
+  let finish!: (value: FeedbackDelivery) => void;
+  const view = await mount(bridge(service, welink, {
+    delivery: async () => {
+      if (++reads === 1) return { ...welink, mode: 'intranet' };
+      if (reads === 2) return new Promise<FeedbackDelivery>(resolve => { finish = resolve; });
+      throw new Error('WeLink');
+    },
+    checkLogin: async () => { logins++; throw new Error('must not log in'); },
+    send: async () => { sends++; throw new Error('must not send'); },
+  }));
+  try {
+    await openRecord('手动选择测试');
+    assert.match(document.body.textContent ?? '', /WeLink 维护人/);
+    await click(button('重新检测'));
+    assert.deepEqual(labels('.feedback-detection'), ['正在检测…']);
+    assert.doesNotMatch(document.body.textContent ?? '', /内网|公网|WeLink|z00545972|一键安装|仅保存在本机/i);
+    assert.equal(button('确认发送').disabled, true);
+    await act(async () => { finish({ ...welink, mode: 'intranet', company: false, cliPath: 'welink-cli.exe', cliAvailable: true }); });
+    await settle();
+    assert.doesNotMatch(document.body.textContent ?? '', /内网|公网|WeLink|z00545972/i);
+    assert.match(document.body.textContent ?? '', /所选方式不可用/);
+    assert.equal(button('确认发送').disabled, true);
+    await click(button('重新检测'));
+    assert.deepEqual(labels('.feedback-network'), ['反馈通道不可用']);
+    assert.doesNotMatch(document.body.textContent ?? '', /内网|公网|WeLink|z00545972/i);
+    assert.equal(logins, 0);
+    assert.equal(sends, 0);
+  } finally { await view.unmount(); }
+});
+
 test('preview keeps return and one primary action, and reaches the other actions from more', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'feedback-actions-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -165,6 +201,7 @@ test('preview keeps return and one primary action, and reaches the other actions
     await click(button('保存反馈包'));
     await waitFor(() => (document.body.textContent ?? '').includes('反馈包已保存，尚未因此发送。'));
     assert.equal(exported, local.payload.feedbackId);
+    assert.doesNotMatch(document.body.textContent ?? '', /内网|公网|WeLink/i);
     assert.equal(welinkCopies, 0);
 
     await click(button('返回填写'));
@@ -172,7 +209,7 @@ test('preview keeps return and one primary action, and reaches the other actions
     assert.equal((document.querySelector('textarea') as HTMLTextAreaElement).value, '预览时留着的草稿');
 
     await openRecord('已经保存反馈包');
-    assert.deepEqual(labels('.feedback-more-menu button'), ['复制反馈', '保存反馈包', '复制摘要并打开 WeLink', '删除本条反馈']);
+    assert.deepEqual(labels('.feedback-more-menu button'), ['复制反馈', '保存反馈包', '删除本条反馈']);
     const previewDelete = button('删除本条反馈');
     assert.equal(previewDelete.closest('.feedback-more-menu') instanceof HTMLElement, true);
     await click(previewDelete);
@@ -195,6 +232,7 @@ test('WeLink summary stays in the more menu when that handoff is available', asy
   const record = service.prepare('内网反馈', 'settings-feedback');
   let opened = false;
   const view = await mount(bridge(service, welink, {
+    delivery: async () => opened ? online : welink,
     copyWelink: async id => {
       assert.equal(id, record.payload.feedbackId);
       opened = true;
@@ -209,6 +247,8 @@ test('WeLink summary stays in the more menu when that handoff is available', asy
     await click(button('复制摘要并打开 WeLink'));
     await waitFor(() => (document.body.textContent ?? '').includes('摘要已复制。请手动打开 WeLink'));
     assert.equal(opened, true);
+    await click(button('重新检测'));
+    assert.doesNotMatch(document.body.textContent ?? '', /WeLink|z00545972/i);
     assert.equal(service.list()[0]?.status, 'local');
   } finally { await view.unmount(); }
 });
@@ -256,17 +296,25 @@ test('a stale saved CLI path explains automatic fallback and rejected selections
   const directory = mkdtempSync(join(tmpdir(), 'feedback-cli-stale-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const service = new FeedbackService(directory, 'echobuddy', 'test', async () => { throw new Error('must not send'); });
+  service.prepare('检查工具路径', 'settings-feedback');
   const automatic = { ...welink, cliAvailable: true, cliPath: String.raw`E:\WeClaw Desktop\resources\bundled\opencode\welink-cli.exe`,
     cliSelectedPath: String.raw`D:\Removed\welink-cli.exe` };
+  let route: FeedbackDelivery = automatic;
   const view = await mount(bridge(service, automatic, {
+    delivery: async () => route,
     chooseCli: async () => { throw new Error('请选择存在的 welink-cli.exe 文件。'); },
   }));
   try {
+    assert.doesNotMatch(document.body.textContent ?? '', /WeLink|z00545972/i);
+    await openRecord('检查工具路径');
     assert.match(document.body.textContent ?? '', /已保存的工具路径已失效。当前使用自动找到的工具/);
     assert.match(document.querySelector('.feedback-cli-path')?.textContent ?? '', /^自动找到/);
     await click(button('重新选择工具'));
     assert.match(document.body.textContent ?? '', /请选择存在的 welink-cli.exe 文件/);
     assert.match(document.querySelector('.feedback-cli-path')?.textContent ?? '', /^自动找到/);
+    route = online;
+    await click(button('重新检测'));
+    assert.doesNotMatch(document.body.textContent ?? '', /WeLink|z00545972/i);
   } finally { await view.unmount(); }
 });
 
@@ -331,7 +379,8 @@ test('installation failure remains actionable and retry uses the same installati
     assert.equal(button('选择命令行工具').disabled, false);
     await click(button('重试安装'));
     assert.equal(document.querySelector('.feedback-cli [role="alert"]'), null);
-    assert.match(document.body.textContent ?? '', /已找到 WeLink 命令行工具/);
+    assert.match(document.body.textContent ?? '', /工具已安装/);
+    assert.doesNotMatch(document.body.textContent ?? '', /WeLink|z00545972/i);
     assert.equal(calls, 2);
   } finally { await view.unmount(); }
 });

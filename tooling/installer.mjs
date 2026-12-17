@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +28,7 @@ const release = join(root, 'release');
 const output = join(release, 'build', channel);
 const current = join(release, 'installer', channel);
 const files = releaseFiles;
+appendFileSync(join(output, channel + '.yml'), '\nechoBuddyStage: 1\n');
 await writeReleaseChecksums(output, version);
 await inspectReleaseFiles(output, version);
 

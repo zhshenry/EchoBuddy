@@ -1,5 +1,17 @@
 import { SPEECH_MAX_BYTES, SPEECH_MAX_SECONDS, SPEECH_SAMPLE_RATE } from './speech-contracts';
 
+// Lowering the VAD minimum admits short bursts of broadband noise. Spoken
+// syllables at 16 kHz have appreciable correlation between adjacent samples.
+export function isShortNoise(clip: Float32Array): boolean {
+  if (clip.length > SPEECH_SAMPLE_RATE * 1.5) return false;
+  let power = 0, correlation = 0;
+  for (let i = 1; i < clip.length; i++) {
+    power += clip[i] * clip[i];
+    correlation += clip[i - 1] * clip[i];
+  }
+  return correlation <= .2 * power;
+}
+
 /** Canonical browser/worker format: mono, 16 kHz, PCM16, 44-byte WAV header. */
 export function validateSpeechWave(bytes: Uint8Array): number {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength < 46 || bytes.byteLength > SPEECH_MAX_BYTES) throw new Error('录音数据大小无效。');

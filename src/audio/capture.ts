@@ -77,7 +77,10 @@ export class Capture {
     if (rms > 0.009) { this.hasVoice = true; this.silence = 0; }
     else this.silence += frame.length;
 
-    if ((this.hasVoice && this.silence >= rate * 0.64) || this.length >= rate * 14) {
+    // Give a long phrase time to finish. Stay below Silero's 30 s segment limit
+    // even for uninterrupted speech or a continuously noisy microphone.
+    const pause = this.length >= rate * 20 ? .128 : this.length >= rate * 14 ? .384 : .96;
+    if ((this.hasVoice && this.silence >= rate * pause) || this.length >= rate * 22) {
       this.commit();
       return;
     }

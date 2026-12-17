@@ -67,11 +67,13 @@ export interface Preferences {
 }
 
 export interface UpdateStatus {
+  reboot?: 'notice' | 'card';
   enabled: boolean;
   autoUpdate: boolean;
   allowPrerelease: boolean;
   current: string;
-  phase: 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error';
+  phase: 'idle' | 'checking' | 'latest' | 'downloading' | 'preparing' | 'ready' | 'restarting' | 'error';
+  prepared?: boolean;
   version: string;
   progress: number;
   message: string;
@@ -152,6 +154,7 @@ export interface DesktopBridge {
   setAutomaticUpdates(value: boolean): Promise<boolean>;
   setPrereleaseUpdates(value: boolean): Promise<boolean>;
   installUpdate(): Promise<boolean>;
+  dismissReboot(target: 'notice' | 'card'): Promise<void>;
   releases(): Promise<void>;
   onDictation(handle: (state: DictationState) => void): () => void;
   onMeetingCapture(handle: (state: MeetingCaptureState) => void): () => void;

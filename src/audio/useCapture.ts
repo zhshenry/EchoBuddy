@@ -1,13 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DictationState, WriteTiming } from '../../shared/desktop';
+import { joinDictation, repairDictationPunctuation } from '../../shared/dictation-text';
 import { Capture } from './capture';
 
-function joined(lines: string[]) {
-  return lines.reduce((text, line) => text + (/[a-z\d.,!?]$/i.test(text) && /^[a-z\d]/i.test(line) ? ' ' : '') + line, '');
-}
-
 export function useCapture({ phase, sessionId, clearRevision, hotwordsActive }: DictationState, timing: WriteTiming) {
-  const running = useRef<{ id: string; capture: Capture; stopping: boolean } | undefined>(undefined);
+  const running = useRef<{ id: string; capture: Capture; stopping: boolean; published: string } | undefined>(undefined);
   const [levels, setLevels] = useState<number[]>(Array(25).fill(0));
   const [lines, setLines] = useState<string[]>([]);
   const [draft, setDraft] = useState('');
@@ -32,11 +29,14 @@ export function useCapture({ phase, sessionId, clearRevision, hotwordsActive }: 
         level: value => setLevels(old => [...old.slice(1), value]),
         words: (confirmed, partial) => { setLines(confirmed); setDraft(partial); },
         progress: timing === 'streaming' ? confirmed => {
-          void desktop.writeProgress(sessionId, joined(confirmed)).catch(() => {});
+          const text = repairDictationPunctuation(joinDictation(confirmed), current.published).replace(/[。，]$/, '');
+          if (!text.startsWith(current.published) || text === current.published) return;
+          current.published = text;
+          void desktop.writeProgress(sessionId, text).catch(() => {});
         } : undefined,
         ended: () => { if (!running.current?.stopping) void desktop.toggle(); },
       }, !hotwordsActive);
-      const current = { id: sessionId, capture, stopping: false };
+      const current = { id: sessionId, capture, stopping: false, published: '' };
       running.current = current;
       void capture.start().then(() => {
         if (running.current === current && !current.stopping) return desktop.recording(sessionId);
@@ -57,10 +57,12 @@ export function useCapture({ phase, sessionId, clearRevision, hotwordsActive }: 
         current.stopping = true;
         void (async () => {
           try {
-            const text = joined(await current.capture.stop());
+            const raw = joinDictation(await current.capture.stop());
+            const text = repairDictationPunctuation(raw, current.published);
+            if (text !== raw) setLines([text]);
             await desktop.complete(sessionId, text);
           } catch {
-            await desktop.complete(sessionId, joined(current.capture.confirmed()), '本地转写未完成，已保留识别出的文字。');
+            await desktop.complete(sessionId, joinDictation(current.capture.confirmed()), '本地转写未完成，已保留识别出的文字。');
           } finally {
             if (running.current === current) running.current = undefined;
           }

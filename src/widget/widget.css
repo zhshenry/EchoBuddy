@@ -259,12 +259,37 @@ kbd {
 .update progress { display: block; width: 100%; height: 4px; margin-top: 7px; appearance: none; border: 0; border-radius: 3px; overflow: hidden; background: #e4e9e6; }
 .update progress::-webkit-progress-bar { background: #e4e9e6; }
 .update progress::-webkit-progress-value { background: #567261; border-radius: 3px; }
+.update progress:indeterminate::-webkit-progress-bar {
+  background: linear-gradient(#567261 0 0) center / 35% 100% no-repeat #e4e9e6;
+  animation: update-preparing 1.2s ease-in-out infinite alternate;
+}
+@keyframes update-preparing { from { background-position: left; } to { background-position: right; } }
+@media (prefers-reduced-motion: reduce) { .update progress:indeterminate::-webkit-progress-bar { animation: none; } }
 .update-hold { margin: 5px 0 0; color: #67563a; font-size: var(--caption-size); }
 .update-notice {
   display: flex; align-items: center; gap: 7px; padding: 9px 12px 11px 17px; border-top: 1px solid var(--line);
   color: #384c41; background: #f7f9f7; font-size: var(--secondary-text-size);
 }
 .update-notice span { flex: 1; overflow-wrap: anywhere; }
+.reboot-notice, .reboot-card {
+  display: flex; align-items: center; gap: 10px; background: white; color: #47494c;
+  font-size: var(--caption-size); line-height: 1.55;
+}
+.reboot-notice strong, .reboot-card strong { display: block; font-size: var(--body-size); color: #25282b; }
+.reboot-notice button { font-size: var(--secondary-text-size); }
+.reboot-icon { position: relative; display: grid; flex: none; color: #d67700; }
+.reboot-icon svg + svg { position: absolute; left: 9px; top: 6px; }
+.reboot-card {
+  position: relative; margin: 10px 0 5px; padding: 10px 26px 10px 12px; border-radius: 9px;
+  border: 1px solid #ffd197; background: #fff8ed;
+}
+.reboot-card strong { color: #763b05; }
+.reboot-card button {
+  position: absolute; top: 4px; right: 4px; display: grid; place-items: center; padding: 0;
+  width: 24px; height: 24px; border: 0; border-radius: 6px; color: #875526; background: transparent;
+}
+.reboot-card button:hover { background: #ffe9cc; }
+.reboot-card button:focus-visible { outline: 2px solid #a55400; }
 .transcript { padding-bottom: 18px; }
 .transcript-clear {
   min-height: var(--compact-control-height); padding: 0 8px; border: 0; border-radius: 7px;

@@ -72,7 +72,7 @@ export interface FeedbackBridge {
 }
 export type FeedbackCapsuleState = 'checking' | 'confirmed' | 'unconfirmed';
 
-/** Visible reachability for one probe. An in-progress check hides the previous conclusion. */
+/** Visible feedback channel availability. An in-progress check hides the previous conclusion. */
 export function feedbackCapsuleState(checking: boolean, failed: boolean, confirmed: boolean | undefined): FeedbackCapsuleState {
   if (checking) return 'checking';
   if (failed || typeof confirmed !== 'boolean') return 'unconfirmed';

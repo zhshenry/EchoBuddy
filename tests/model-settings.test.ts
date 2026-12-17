@@ -94,6 +94,7 @@ function bridge(): DesktopBridge {
     finishShortcut: async shortcut => { calls.shortcutFinishes.push(shortcut); return calls.shortcutError; },
     checkUpdate: async () => { calls.checks++; }, setAutomaticUpdates: async value => { calls.automatic.push(value); return calls.automaticSaved; },
     setPrereleaseUpdates: async () => false, installUpdate: async () => false, releases: async () => {},
+    dismissReboot: async () => {},
     onDictation: () => unsubscribe, onMeetingCapture: () => unsubscribe, onMeetingLibrary: () => unsubscribe, onPreferences: () => unsubscribe,
     onLanguagePanel: () => unsubscribe, onSettingsPage: callback => { pageListeners.add(callback); return () => pageListeners.delete(callback); },
     onSettingsDragRefresh: () => unsubscribe, onUpdate: () => unsubscribe, onOverlayDock: () => unsubscribe, onOverlayPointer: () => unsubscribe,
@@ -265,7 +266,7 @@ test('the updates page offers independent automatic and prerelease switches whil
     assert.ok(automatic && prerelease);
     assert.equal(automatic.checked, false);
     assert.equal(prerelease.checked, true);
-    assert.match(document.body.textContent ?? '', /由你确认重启安装。关闭后仍可手动检查和更新/);
+    assert.match(document.body.textContent ?? '', /由你决定何时重启。关闭后仍可手动检查和更新/);
     assert.equal(button('检查更新').disabled, false);
     await click(button('检查更新'));
     assert.equal(calls.checks, 1);

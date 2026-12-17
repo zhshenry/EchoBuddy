@@ -6,6 +6,9 @@ import { Dictation } from '../electron/dictation';
 import { AppUpdates } from '../electron/updater';
 import type { CaptureResult, WriteResult } from '../electron/windows-input';
 import { Capture, stableDraftPrefix } from '../src/audio/capture';
+import { Microphone } from '../src/audio/microphone';
+import { joinDictation, repairDictationPunctuation } from '../shared/dictation-text';
+import { isShortNoise } from '../shared/speech-audio';
 import type { Hotword } from '../shared/hotwords';
 
 function setup(capture: (shortcut?: string) => Promise<CaptureResult> = async () => 'captured', transcript = '测试') {
@@ -119,7 +122,67 @@ test('streaming with hotwords shows drafts and writes the corrected phrase after
   assert.deepEqual(progress, []);
   for (let i = 0; i < 10; i++) audio.accept(new Float32Array(1024));
   await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(progress, []);
+  for (let i = 0; i < 5; i++) audio.accept(new Float32Array(1024));
+  await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(progress, ['我们请陆志鑫来开会。']);
+});
+
+test('long dictation waits for a quieter boundary after 14 s and keeps every sample exactly once', async t => {
+  const capture = new Capture('long', { level() {}, words() {}, ended() {} });
+  const audio = capture as unknown as { accept(frame: Float32Array): void; draftInFlight: boolean;
+    recognize(frames: Float32Array[], length: number): Promise<string> };
+  audio.draftInFlight = true;
+  const sent: number[] = [];
+  t.mock.method(audio, 'recognize', async (_frames: Float32Array[], length: number) => { sent.push(length); return '测试'; });
+  const voice = new Float32Array(1024).fill(.1);
+  for (let i = 0; i < 225; i++) audio.accept(voice);
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  for (let i = 0; i < 6; i++) audio.accept(new Float32Array(1024));
+  await Promise.resolve();
+  assert.deepEqual(sent, [231 * 1024]);
+  for (let i = 0; i < 390; i++) audio.accept(voice);
+  audio.accept(voice.slice(0, 127));
+  await capture.stop();
+  assert.equal(sent.length, 3);
+  assert.equal(sent.reduce((sum, n) => sum + n, 0), 621 * 1024 + 127);
+});
+
+test('stop releases the device immediately but keeps the graph until worklet acknowledgement', async () => {
+  const events: string[] = [];
+  const mic = new Microphone(() => {}, () => {});
+  const internals = mic as unknown as { flush: () => void };
+  Object.assign(mic, {
+    stream: { getTracks: () => [{ stop: () => events.push('stop') }] },
+    source: { disconnect: () => events.push('source') },
+    worklet: { port: { postMessage: (message: string) => events.push(message) }, disconnect: () => events.push('worklet') },
+    context: { state: 'running', close: () => events.push('close') },
+  });
+  const stopping = mic.stop();
+  assert.equal(mic.stop(), stopping);
+  assert.deepEqual(events, ['stop', 'end']);
+  internals.flush();
+  await stopping;
+  assert.deepEqual(events, ['stop', 'end', 'source', 'worklet', 'close']);
+});
+
+test('stop drains the final worklet frame before decoding and ignores late drafts', async t => {
+  const capture = new Capture('stop', { level() {}, words() {}, ended() {} });
+  const audio = capture as unknown as { accept(frame: Float32Array): void; microphone: { stop(): Promise<void> };
+    recognize(frames: Float32Array[], length: number): Promise<string> };
+  const last = new Float32Array(128).fill(.12);
+  t.mock.method(audio.microphone, 'stop', async () => { await Promise.resolve(); audio.accept(last); });
+  let finishDraft!: (text: string) => void;
+  t.mock.method(audio, 'recognize', async (frames: Float32Array[]) => {
+    if (frames.at(-1) !== last) return new Promise<string>(resolve => { finishDraft = resolve; });
+    return '请确认最后一个字。';
+  });
+  for (let i = 0; i < 27; i++) audio.accept(new Float32Array(1024).fill(.1));
+  assert.deepEqual(await capture.stop(), ['请确认最后一个字。']);
+  finishDraft('请确认最后');
+  await Promise.resolve();
+  assert.deepEqual(capture.confirmed(), ['请确认最后一个字。']);
 });
 
 test('short dictation stops after two minutes of recording and finishes normally', async t => {
@@ -148,6 +211,42 @@ test('draft confirmation keeps a Chinese prefix and waits for whole words and nu
   assert.equal(stableDraftPrefix('请把 OnoSan 发给', '请把 OnoSau 明天'), '请把');
   assert.equal(stableDraftPrefix('请用 EchoBuddy 写入', '请用 EchoBuddy 打开设置'), '请用 EchoBuddy');
   assert.equal(stableDraftPrefix('金额是 12,345.67 元', '金额是 12,345.68 元'), '金额是');
+});
+
+test('local punctuation uses both sides of a break without rewriting spoken words', () => {
+  for (const [raw, expected] of [
+    ['你就告诉我。分析结果就行。', '你就告诉我分析结果就行。'],
+    ['我想知道。今天下午的会议几点开始？', '我想知道今天下午的会议几点开始？'],
+    ['帮我检查一下，今天下午我开发的这些内容。', '帮我检查一下今天下午我开发的这些内容。'],
+    ['假如我要发布新的版本大概需要多久，那你不要做任何代码改动。', '假如我要发布新的版本，大概需要多久？那你不要做任何代码改动。'],
+    ['请告诉我。你先按计划做就好。', '请告诉我。你先按计划做就好。'],
+    ['这个问题我们需要重新分析一下，我建议先做测试。', '这个问题我们需要重新分析一下。我建议先做测试。'],
+    ['如果明天可以上线，我建议先做测试。', '如果明天可以上线，我建议先做测试。'],
+    ['我不确定需要多久，你先走。', '我不确定需要多久，你先走。'],
+    ['请告诉我。明天再讨论。', '请告诉我。明天再讨论。'],
+    ['我想知道。请你先发给我。', '我想知道。请你先发给我。'],
+    ['这次不要发布。对。', '这次不要发布。对。'],
+    ['完成了吗？请告诉我！', '完成了吗？请告诉我！'],
+    ['版本 v0.4.3，金额 12,345.60。', '版本 v0.4.3，金额 12,345.60。'],
+  ]) {
+    assert.equal(repairDictationPunctuation(raw), expected);
+    assert.equal(expected.replace(/[？。，]/g, ''), raw.replace(/[？。，]/g, ''));
+  }
+  assert.equal(repairDictationPunctuation('你就告诉我。分析结果就行。', '你就告诉我。'), '你就告诉我。分析结果就行。');
+  assert.equal(joinDictation(['Hello.', 'Next', 'step.', '好的。', '明天。']), 'Hello. Next step.好的。明天。');
+});
+
+test('short broadband bursts are rejected without discarding a quiet voiced syllable', () => {
+  const clip = new Float32Array(8000);
+  assert.equal(isShortNoise(clip), true);
+  let seed = 47;
+  for (let i = 1000; i < 2600; i++) {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    clip[i] = seed / 2 ** 32 - .5;
+  }
+  assert.equal(isShortNoise(clip), true);
+  for (let i = 1000; i < 2600; i++) clip[i] = .005 * Math.sin(i * 2 * Math.PI * 240 / 16000);
+  assert.equal(isShortNoise(clip), false);
 });
 
 test('continuous speech publishes two batches before a pause or stop', async t => {

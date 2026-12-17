@@ -6,7 +6,8 @@ import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MeetingRecognition } from '../../shared/meeting-contracts';
 import type { Hotword } from '../../shared/hotwords';
-import { decodeSpeechWave, validateSpeechWave } from '../../shared/speech-audio';
+import { joinDictation } from '../../shared/dictation-text';
+import { decodeSpeechWave, isShortNoise, validateSpeechWave } from '../../shared/speech-audio';
 import { VOICEPRINT_MIN_VOICE_SECONDS } from '../../shared/speaker-contracts';
 import { SPEECH_SAMPLE_RATE as rate } from '../../shared/speech-contracts';
 import { applyHotwords, hotwordSpelling } from './hotwords';
@@ -55,12 +56,15 @@ async function initialize(): Promise<void> {
     },
   };
   const recognizer = new sherpa.OfflineRecognizer(config);
-  const vad = new sherpa.Vad({
-    sileroVad: { model: join(directory, 'silero_vad.onnx'), threshold: .5, minSilenceDuration: .5, minSpeechDuration: .25, maxSpeechDuration: 30, windowSize: 512 },
+  const createVad = (minSilenceDuration: number, minSpeechDuration: number) => new sherpa.Vad({
+    sileroVad: { model: join(directory, 'silero_vad.onnx'), threshold: .5, minSilenceDuration, minSpeechDuration, maxSpeechDuration: 30, windowSize: 512 },
     sampleRate: 16000, numThreads: 2, provider: 'cpu', debug: 0,
   }, 32);
+  const dictationVad = createVad(.9, .12);
+  let analysisVad: ReturnType<typeof createVad> | undefined;
 
-  function voiced(samples: Float32Array, onSpeech: (start: number, speech: Float32Array) => void): void {
+  function voiced(samples: Float32Array, onSpeech: (start: number, speech: Float32Array) => void, detector?: typeof dictationVad): void {
+    const vad = detector ?? (analysisVad ??= createVad(.5, .25));
     vad.reset();
     const drain = () => {
       while (!vad.isEmpty()) {
@@ -274,9 +278,16 @@ async function initialize(): Promise<void> {
           const hotwords = data.hotwords ?? [];
           const model = hotwords.length ? await prepareHotwords(hotwords) : undefined;
           const texts: string[] = [];
-          voiced(samples, (start, clip) => texts.push(recognizeWithHotwords(
-            texts.length ? clip : samples.subarray(Math.max(0, start - 4800), start + clip.length), hotwords, model)));
-          result = { type: 'transcribe', result: { text: texts.filter(Boolean).join(' ').trim(), audioSeconds, inferenceSeconds: (performance.now() - started) / 1000 } };
+          // Finish the last 32 ms VAD window and give short final syllables
+          // 448 ms of silence to settle. This does not extend microphone time.
+          const padded = new Float32Array((Math.ceil(samples.length / 512) + 14) * 512);
+          padded.set(samples);
+          voiced(padded, (start, clip) => {
+            if (isShortNoise(clip)) return;
+            const audio = texts.length ? clip : padded.subarray(Math.max(0, start - 4800), start + clip.length);
+            texts.push(recognizeWithHotwords(audio, hotwords, model));
+          }, dictationVad);
+          result = { type: 'transcribe', result: { text: joinDictation(texts), audioSeconds, inferenceSeconds: (performance.now() - started) / 1000 } };
         }
       }
       port.postMessage({ type: 'result', id: data.id, result });

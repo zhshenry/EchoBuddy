@@ -115,6 +115,7 @@ const bridge: DesktopBridge = {
   setAutomaticUpdates: value => ipcRenderer.invoke('update:automatic', value),
   setPrereleaseUpdates: value => ipcRenderer.invoke('update:prerelease', value),
   installUpdate: () => ipcRenderer.invoke('update:install'),
+  dismissReboot: target => ipcRenderer.invoke('update:dismiss-reboot', target),
   releases: () => ipcRenderer.invoke('update:releases'),
   onDictation: callback => listen('dictation:state', callback),
   onMeetingCapture: callback => listen('meeting:capture', callback),

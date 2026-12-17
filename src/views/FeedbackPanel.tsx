@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { ArrowClockwise, ArrowRight, ChatCircleDots, CloudArrowUp, DownloadSimple, FloppyDisk, ImageSquare, ShieldCheck } from '@phosphor-icons/react';
-import { feedbackCanRefreshStatus, feedbackCapsuleState, feedbackStatus, feedbackSummary, feedbackMessageParts, type FeedbackAttachment, type FeedbackBridge, type FeedbackCapsuleState, type FeedbackChannel, type FeedbackDelivery, type FeedbackImageUpload, type FeedbackLoginState, type FeedbackMode, type FeedbackRecord } from '../../shared/feedback';
+import { feedbackCanRefreshStatus, feedbackCapsuleState, feedbackStatus, feedbackSummary, feedbackMessageParts, type FeedbackAttachment, type FeedbackBridge, type FeedbackChannel, type FeedbackDelivery, type FeedbackImageUpload, type FeedbackLoginState, type FeedbackMode, type FeedbackRecord } from '../../shared/feedback';
 import { describeFeedbackImage, feedbackClipboardImages, feedbackImageBytes, feedbackImageRejection, feedbackImageTransportNote, removeFeedbackImage, takeFeedbackImages, type FeedbackImageDraft } from '../../shared/feedback-images';
 
 function detectionClock(value?: string): string {
@@ -10,30 +10,19 @@ function detectionClock(value?: string): string {
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
-function capsuleWord(state: FeedbackCapsuleState): string {
-  if (state === 'confirmed') return '已确认';
-  if (state === 'checking') return '检测中';
-  return '未确认';
-}
-
 export function FeedbackNetworkStatus({ checking, error, delivery }: {
   checking: boolean;
   error: string;
   delivery?: Pick<FeedbackDelivery, 'company' | 'online' | 'checkedAt'>;
 }) {
-  const company = feedbackCapsuleState(checking, !!error, delivery?.company);
-  const online = feedbackCapsuleState(checking, !!error, delivery?.online);
-  const time = !checking && !error ? detectionClock(delivery?.checkedAt) : '';
-  const note = checking ? '检测中…' : error || (time ? `· ${time}` : !delivery ? '尚未检测' : '');
-  const summary = checking ? '正在检测公司网络和在线反馈服务'
-    : error || (!delivery ? '尚未检测反馈通道' : `公司内网${capsuleWord(company)}，公网${capsuleWord(online)}${time ? `，${time}` : ''}`);
-  return <div className="feedback-network" role="status" aria-busy={checking || undefined}>
-    <span className="visually-hidden">{summary}</span>
-    <div className="feedback-capsules" aria-hidden="true">
-      <span className={`feedback-capsule is-${company}`}><span className="feedback-capsule-dot" />公司内网</span>
-      <span className={`feedback-capsule is-${online}`}><span className="feedback-capsule-dot" />公网</span>
+  const state = feedbackCapsuleState(checking || (!delivery && !error), !!error, delivery?.company || delivery?.online);
+  const time = state === 'confirmed' ? detectionClock(delivery?.checkedAt) : '';
+  const label = state === 'checking' ? '正在检测…' : state === 'confirmed' ? '反馈通道可用' : '反馈通道不可用';
+  return <div className="feedback-network" role="status" aria-busy={state === 'checking' || undefined}>
+    <div className="feedback-capsules">
+      <span className={`feedback-capsule is-${state}`}><span className="feedback-capsule-dot" />{label}</span>
     </div>
-    {note ? <span className="feedback-network-note" aria-hidden="true">{note}</span> : null}
+    {time && <span className="feedback-network-note">· {time}</span>}
   </div>;
 }
 
@@ -119,6 +108,7 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
   const [imageError, setImageError] = useState('');
   const [imageLoadError, setImageLoadError] = useState('');
   const [notice, setNotice] = useState('');
+  const [handoffMessage, setHandoffMessage] = useState<{ error?: string; notice?: string }>();
   const [pendingDelete, setPendingDelete] = useState<string>();
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
@@ -199,15 +189,15 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
     setDelivery(value => value ? { ...value, login: state } : value);
   }), [api]);
   useEffect(() => {
-    if (delivery?.channel !== 'welink' || !delivery.cliPath) return;
+    if (delivery?.channel !== 'welink' || !delivery.company || !delivery.cliPath) return;
     let active = true;
     const revision = loginRevision.current;
     void api.checkLogin().then(state => {
       if (active && revision === loginRevision.current) setDelivery(value => value ? { ...value, login: state } : value);
     })
-      .catch(() => { if (active) setError('无法检查 WeLink 登录状态，请重新检测。'); });
+      .catch(() => { if (active) setHandoffMessage({ error: '无法检查登录状态，请重新检测。' }); });
     return () => { active = false; loginRevision.current++; };
-  }, [api, delivery?.cliPath, delivery?.channel]);
+  }, [api, delivery?.cliPath, delivery?.channel, delivery?.company]);
   useEffect(() => () => {
     if (['checking', 'requesting', 'waiting', 'scanned', 'verifying'].includes(loginRef.current?.phase ?? '')) void api.cancelLogin().catch(() => {});
   }, [api]);
@@ -327,14 +317,17 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
       if (alive.current) setDeleting(false);
     }
   }
-  async function act(action: () => Promise<void>) {
+  async function act(action: () => Promise<void>, reportError: (message: string) => void = setError) {
     if (gate.current) return;
-    gate.current = true; setBusy(true); setError(''); setNotice('');
-    try { await action(); } catch (cause) { setError(cause instanceof Error ? cause.message : '操作未完成，请重试。'); }
+    gate.current = true; setBusy(true); setError(''); setNotice(''); setHandoffMessage(undefined);
+    try { await action(); } catch (cause) { reportError(cause instanceof Error ? cause.message : '操作未完成，请重试。'); }
     finally { gate.current = false; setBusy(false); }
   }
+  function handoffAction(action: () => Promise<void>) {
+    return act(action, error => setHandoffMessage({ error }));
+  }
   async function changeCli(automatic = false) {
-    await act(async () => {
+    await handoffAction(async () => {
       const value = await (automatic ? api.resetCli() : api.chooseCli());
       networkRevision.current++; setChecking(false); setNetworkError(''); setDelivery(value);
     });
@@ -402,53 +395,60 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
     }
   }
   const pending = !!preview && (preview.status === 'local' || preview.status === 'pending');
-  const installing = !!delivery?.cliInstall && ['checking', 'downloading', 'verifying'].includes(delivery.cliInstall.phase);
-  const qrActive = ['requesting', 'waiting', 'scanned', 'verifying'].includes(delivery?.login?.phase ?? '');
-  const loggingIn = qrActive || delivery?.login?.phase === 'checking';
-  const channel: FeedbackChannel | undefined = preview && preview.status !== 'local' ? 'online' : delivery?.channel;
+  const company = !checking && !networkError && delivery?.company;
+  const channel: FeedbackChannel | undefined = preview && preview.status !== 'local' ? 'online'
+    : checking || networkError || (delivery?.channel === 'welink' && !company) ? 'unavailable' : delivery?.channel;
   const handedOff = !!preview?.handoff && preview.handoff.state !== 'saved';
   const welink = channel === 'welink';
+  const installing = welink && !!delivery?.cliInstall && ['checking', 'downloading', 'verifying'].includes(delivery.cliInstall.phase);
+  const qrActive = ['requesting', 'waiting', 'scanned', 'verifying'].includes(delivery?.login?.phase ?? '');
+  const loggingIn = welink && (qrActive || delivery?.login?.phase === 'checking');
   const transport = feedbackImageTransportNote(channel, preview ? preview.attachments?.length ?? 0 : drafts.length, !!preview, preview?.images);
   const uploadImages = channel === 'online' && !!preview?.attachments?.length && !preview.images && preview.status !== 'local';
   const routing = <div className="feedback-routing">
       <div className="feedback-route-controls">
         <label htmlFor={`${id}-mode`}>反馈方式</label>
-        <select id={`${id}-mode`} value={delivery?.mode ?? 'auto'} disabled={busy || installing || loggingIn || !!preview && preview.status !== 'local'} onChange={event => {
+        <select id={`${id}-mode`} value={delivery?.mode ?? 'auto'} disabled={busy || checking || installing || loggingIn || !!preview && preview.status !== 'local'} onChange={event => {
           const mode = event.target.value as FeedbackMode;
-          networkRevision.current++; setChecking(false); setNetworkError('');
-          void act(async () => { setDelivery(await api.setMode(mode)); });
+          void act(async () => {
+            const revision = ++networkRevision.current;
+            const value = await api.setMode(mode);
+            if (revision === networkRevision.current) { setNetworkError(''); setDelivery(value); }
+          });
         }}>
-          <option value="auto">自动选择</option><option value="online">在线提交</option><option value="intranet">内网转交</option>
+          <option value="auto">自动选择</option><option value="online">在线提交</option>
+          {company ? <option value="intranet">转交维护人</option>
+            : delivery?.mode === 'intranet' && <option value="intranet" disabled>{checking ? '手动选择' : '所选方式不可用'}</option>}
         </select>
         <div className="feedback-detection">
           <FeedbackNetworkStatus checking={checking} error={networkError} delivery={delivery} />
-          <button type="button" disabled={checking || busy || installing || loggingIn} onClick={() => void checkDelivery(true)}>
-            <ArrowClockwise size={15} aria-hidden />{checking ? '检测中…' : '重新检测'}
-          </button>
+          {!checking && <button type="button" disabled={busy || installing || loggingIn} onClick={() => void checkDelivery(true)}>
+            <ArrowClockwise size={15} aria-hidden />重新检测
+          </button>}
         </div>
       </div>
-      <div className="feedback-destination">
+      {!checking && <div className="feedback-destination">
         <div className="feedback-recipient">
           {welink ? <ChatCircleDots size={22} aria-hidden /> : channel === 'online' ? <CloudArrowUp size={22} aria-hidden /> : <FloppyDisk size={22} aria-hidden />}
           <div>
-            <strong>{welink ? `WeLink 维护人 ${delivery?.receiver}` : channel === 'online' ? '在线反馈服务' : '仅保存在本机'}</strong>
+            <strong>{welink ? (preview ? `WeLink 维护人 ${delivery?.receiver}` : '转交维护人') : channel === 'online' ? '在线反馈服务' : '仅保存在本机'}</strong>
             <p>{welink ? '发送摘要后，请将完整反馈包发给维护人。' : channel === 'online' ? '提交后可在「我的反馈」中查询处理状态。'
               : '你可以手动选择反馈方式，或保存反馈包。'}</p>
           </div>
         </div>
-        {welink && <div className="feedback-cli">
+        {welink && (preview || !delivery?.cliAvailable || delivery.login?.phase !== 'ready' || installing) && <div className="feedback-cli">
           <div className="feedback-cli-info">
-            <strong>{checking ? '正在查找 WeLink 命令行工具…' : delivery?.cliAvailable
+            <strong>{delivery?.cliAvailable
               ? '已找到 WeLink 命令行工具，发送前会检查登录状态。' : installing ? '正在安装 WeLink 命令行工具' : '未找到 WeLink 命令行工具'}</strong>
             {!delivery?.cliAvailable && !installing && <p>一键安装需要连接公司内网或 VPN。</p>}
             {delivery?.cliPath && <p className="feedback-cli-path">{delivery.cliSelectedPath === delivery.cliPath ? '手动选择' : '自动找到'}：{delivery.cliPath}</p>}
             {delivery?.cliSelectedPath && delivery.cliSelectedPath !== delivery.cliPath && <p>已保存的工具路径已失效。{delivery.cliAvailable ? '当前使用自动找到的工具。' : '请重新选择或恢复自动查找。'}</p>}
           </div>
           <div className="feedback-cli-controls">
-            {(!delivery?.cliAvailable || installing) && <button type="button" className="feedback-install" disabled={busy || checking || installing || loggingIn} onClick={() => void act(async () => {
+            {(!delivery?.cliAvailable || installing) && <button type="button" className="feedback-install" disabled={busy || checking || installing || loggingIn} onClick={() => void handoffAction(async () => {
               const value = await api.installCli();
               networkRevision.current++; setChecking(false); setNetworkError(''); setDelivery(value);
-              if (value.cliInstall?.phase === 'done') setNotice(value.cliInstall.message ?? 'WeLink 命令行工具已安装。');
+              if (value.cliInstall?.phase === 'done') setNotice('工具已安装。');
             })}><DownloadSimple size={16} aria-hidden />{installing ? '安装中…' : delivery?.cliInstall?.phase === 'error' ? '重试安装' : '一键安装工具'}</button>}
             <button type="button" disabled={busy || checking || installing || loggingIn} onClick={() => void changeCli()}>{delivery?.cliSelectedPath ? '重新选择工具' : '选择命令行工具'}</button>
             {delivery?.cliSelectedPath && <button type="button" disabled={busy || checking || installing || loggingIn} onClick={() => void changeCli(true)}>恢复自动查找</button>}
@@ -461,15 +461,15 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
             {delivery.login?.qr && delivery.login.phase === 'waiting' && <img className="feedback-login-qr" src={delivery.login.qr} alt="WeLink 登录二维码，请用手机 WeLink 扫码" />}
             {delivery.login?.phase !== 'ready' && <p className="feedback-muted">请先打开并登录本机 WeLink 桌面端，再用手机扫码确认。</p>}
             <div className="feedback-login-controls">
-              {delivery.login?.phase !== 'ready' && <button type="button" disabled={busy || installing || delivery.login?.phase === 'checking'} onClick={() => void act(() => loginAction(() => api.login(qrActive || delivery.login?.phase === 'error')))}>{qrActive || delivery.login?.phase === 'error' ? '重新生成二维码' : '扫码登录'}</button>}
-              <button type="button" disabled={busy || installing} onClick={() => void act(() => loginAction(() => api.checkLogin()))}>检查登录状态</button>
-              {delivery.login?.url && <button type="button" disabled={busy || installing} onClick={() => void act(() => api.openLoginUrl())}>在浏览器中扫码</button>}
-              {delivery.login?.phase !== 'ready' && <button type="button" disabled={busy || installing} onClick={() => void act(() => loginAction(() => api.openLoginTerminal()))}>在命令行窗口中登录</button>}
+              {delivery.login?.phase !== 'ready' && <button type="button" disabled={busy || installing || delivery.login?.phase === 'checking'} onClick={() => void handoffAction(() => loginAction(() => api.login(qrActive || delivery.login?.phase === 'error')))}>{qrActive || delivery.login?.phase === 'error' ? '重新生成二维码' : '扫码登录'}</button>}
+              <button type="button" disabled={busy || installing} onClick={() => void handoffAction(() => loginAction(() => api.checkLogin()))}>检查登录状态</button>
+              {delivery.login?.url && <button type="button" disabled={busy || installing} onClick={() => void handoffAction(() => api.openLoginUrl())}>在浏览器中扫码</button>}
+              {delivery.login?.phase !== 'ready' && <button type="button" disabled={busy || installing} onClick={() => void handoffAction(() => loginAction(() => api.openLoginTerminal()))}>在命令行窗口中登录</button>}
               {qrActive && <button type="button" onClick={() => void loginAction(() => api.cancelLogin()).catch(() => setError('未能结束本次登录，请稍后重试。'))}>结束本次扫码</button>}
             </div>
           </div>}
         </div>}
-      </div>
+      </div>}
     </div>;
   const attachments = <FeedbackAttachmentSection
     images={preview ? savedThumbs(preview.attachments ?? [], opened, preview.payload.feedbackId) : thumbsFrom(drafts)}
@@ -520,11 +520,11 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
       {!!preview.attachments?.length && attachments}
       {preview.error && <p role="alert" className="feedback-error">{preview.error}</p>}
       {preview.handoff && <p className="feedback-muted">完整反馈包：{preview.handoff.packagePath}</p>}
-      {preview.handoff?.error && <p role="alert" className="feedback-error">{preview.handoff.error}</p>}
+      {welink && preview.handoff?.error && <p role="alert" className="feedback-error">{preview.handoff.error}</p>}
       <div className="feedback-actions">
         <button type="button" disabled={busy} onClick={() => { setPreview(undefined); requestAnimationFrame(() => input.current?.focus()); }}>返回填写</button>
         <button type="button" className="feedback-more" popoverTarget={`${id}-more`} aria-haspopup="menu" disabled={busy || deleting || refreshing}>更多</button>
-        <button type="button" className="feedback-primary" disabled={busy || refreshing || checking || installing || loggingIn || preview.status === 'failed' || preview.status === 'local' && !handedOff && (!channel || channel === 'unavailable' || welink && (!delivery?.cliAvailable || delivery.login?.phase !== 'ready'))} onClick={() => void act(async () => {
+        <button type="button" className="feedback-primary" disabled={busy || refreshing || checking || installing || loggingIn || preview.status === 'failed' || preview.status === 'local' && !handedOff && (!channel || channel === 'unavailable' || welink && (!delivery?.cliAvailable || delivery.login?.phase !== 'ready'))} onClick={() => void (welink ? handoffAction : act)(async () => {
           try { await update(await (uploadImages || pending && !handedOff ? api.send(preview.payload.feedbackId, channel!) : api.refresh(preview.payload.feedbackId))); }
           finally { await checkDelivery(); }
         })}>
@@ -535,11 +535,11 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
         onToggle={event => { if (event.newState === 'open') event.currentTarget.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true }); }}
         onKeyDown={onMoreKeyDown}>
         <button type="button" role="menuitem" tabIndex={-1} disabled={busy || refreshing} onClick={() => { closeMore(); void act(async () => { await api.copy(preview.payload.feedbackId); setNotice(preview.attachments?.length ? '已复制反馈文字和诊断。图片在反馈包中，尚未发送。' : '已复制反馈内容，尚未发送。'); }); }}>复制反馈</button>
-        <button type="button" role="menuitem" tabIndex={-1} disabled={busy || refreshing} onClick={() => { closeMore(); void act(async () => { if (await api.export(preview.payload.feedbackId)) setNotice(preview.attachments?.length ? '反馈包已保存，内含图片，尚未因此发送。内网可将反馈包交给维护人。' : '反馈包已保存，尚未因此发送。内网可将反馈包交给维护人。'); }); }}>保存反馈包</button>
-        {(welink || preview.handoff) && <button type="button" role="menuitem" tabIndex={-1} disabled={busy || refreshing} onClick={() => { closeMore(); void act(async () => {
+        <button type="button" role="menuitem" tabIndex={-1} disabled={busy || refreshing} onClick={() => { closeMore(); void act(async () => { if (await api.export(preview.payload.feedbackId)) setNotice(preview.attachments?.length ? '反馈包已保存，内含图片，尚未因此发送。' : '反馈包已保存，尚未因此发送。'); }); }}>保存反馈包</button>
+        {welink && <button type="button" role="menuitem" tabIndex={-1} disabled={busy || refreshing} onClick={() => { closeMore(); void handoffAction(async () => {
           const result = await api.copyWelink(preview.payload.feedbackId); await update(result.record);
-          setNotice(result.opened ? `摘要已复制，请在 WeLink 中发给 ${delivery?.receiver ?? preview.handoff?.receiver}，并附上下载文件夹中的反馈包。`
-            : `摘要已复制。请手动打开 WeLink 发给 ${delivery?.receiver ?? preview.handoff?.receiver}，并附上反馈包。`);
+          setHandoffMessage({ notice: result.opened ? `摘要已复制，请在 WeLink 中发给 ${delivery?.receiver ?? preview.handoff?.receiver}，并附上下载文件夹中的反馈包。`
+            : `摘要已复制。请手动打开 WeLink 发给 ${delivery?.receiver ?? preview.handoff?.receiver}，并附上反馈包。` });
         }); }}>复制摘要并打开 WeLink</button>}
         <div className="feedback-more-separator" role="separator" />
         <button type="button" role="menuitem" className="feedback-more-delete" tabIndex={-1} disabled={busy || deleting || refreshing} onClick={() => { closeMore(); askDelete(preview.payload.feedbackId); }}>删除本条反馈</button>
@@ -547,6 +547,8 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
     </div>}
     {error && <p role="alert" className="feedback-error">{error}</p>}
     {notice && <p role="status" className="feedback-notice">{notice}</p>}
+    {welink && handoffMessage?.error && <p role="alert" className="feedback-error">{handoffMessage.error}</p>}
+    {welink && preview && handoffMessage?.notice && <p role="status" className="feedback-notice">{handoffMessage.notice}</p>}
     <dialog ref={deleteDialog} className="settings-confirm-dialog" role="alertdialog"
       aria-labelledby={`${id}-delete-title`} aria-describedby={`${id}-delete-description`}
       onCancel={event => { if (deletingRef.current) event.preventDefault(); }}
@@ -575,7 +577,7 @@ export function FeedbackPanel({ api, product, context = 'settings-about' }: { ap
           const title = record.payload.description.split('\n')[0];
           return <li key={record.payload.feedbackId}>
             <div className="feedback-history-row">
-              <button type="button" className="feedback-history-open" disabled={busy || deleting} onClick={() => { setError(''); setNotice(''); setPreview(record); }}>
+              <button type="button" className="feedback-history-open" disabled={busy || deleting} onClick={() => { setError(''); setNotice(''); setHandoffMessage(undefined); setPreview(record); }}>
                 <span>{title}</span><small>{new Date(record.createdAt).toLocaleString('zh-CN')} · {feedbackStatus(record)}</small>
               </button>
               <button type="button" className="feedback-history-delete" disabled={busy || deleting || refreshing} onClick={() => askDelete(record.payload.feedbackId)}>删除</button>

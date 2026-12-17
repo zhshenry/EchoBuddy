@@ -58,7 +58,7 @@ export function SettingsWindow({ dictation, meeting, preferences, update, textSe
   const meetingBusy = meeting.phase !== 'idle';
   const voiceEdit = useVoiceEdit();
   const busy = meetingBusy || dictation.phase !== 'idle' || voiceEditBusy(voiceEdit);
-  const updateBlocked = meetingBusy ? '会议录音保存后可安装' : busy ? '本次听写完成后可安装'
+  const updateBlocked = meetingBusy ? '会议录音保存后可重启' : busy ? '本次听写完成后可重启'
     : dictation.pending ? '请先写入或复制本次转写' : voiceEdit.original && voiceEdit.status !== 'applied' ? '请先结束本次改稿' : binding ? '请先完成快捷键设置' : '';
 
   useLayoutEffect(() => { title.current?.focus(); }, []);

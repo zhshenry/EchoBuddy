@@ -15,7 +15,7 @@ import { BotAvatar } from './avatars/BotAvatar';
 import { useCapture } from './audio/useCapture';
 import { SettingsWindow } from './widget/SettingsWindow';
 import { LanguagePanel, MeetingSourceOptions, RecordingOptions, WriteOptions } from './widget/SpeechOptions';
-import { UpdateNotice, UpdateSettings } from './widget/UpdateSettings';
+import { RebootNotice, UpdateNotice, UpdateSettings } from './widget/UpdateSettings';
 import './avatars/avatar.css';
 import './widget/widget.css';
 import './widget/meeting.css';
@@ -94,7 +94,7 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
   const dockInset = dock?.layout.expanded.y;
   const panelOpen = pane !== null;
   const transcriptOpen = pane === 'transcript' || pane === 'edit';
-  const updateBlocked = busy ? (meeting ? '会议录音保存后可安装' : '本次录音或改稿结束后可安装') : pending ? '请先写入或复制本次转写'
+  const updateBlocked = busy ? (meeting ? '会议录音保存后可重启' : '本次录音或改稿结束后可重启') : pending ? '请先写入或复制本次转写'
     : edit.original && edit.status !== 'applied' ? '请先结束本次改稿' : '';
   useLayoutEffect(() => {
     document.body.classList.toggle('compact-overlay', compact);
@@ -355,9 +355,12 @@ export function App({ dictation, meeting: capture, preferences, update, dock, te
       <button type="button" className="dismiss-meeting-notice" aria-label="收起会议录音提示"
         onClick={() => void desktop.clearMeetingNotice()}><X size={14} /></button>
     </div>}
-    {!busy && !pending && !message && !capture.message && update.phase === 'ready' && dismissed !== update.version &&
+    {update.reboot === 'notice' && !updateBlocked && !message && !capture.message && !compact && !motion &&
+      !panelOpen && !modelRequired && update.phase !== 'ready' && update.phase !== 'restarting' &&
+      <PanelTransition open><RebootNotice /></PanelTransition>}
+    {!updateBlocked && !message && !capture.message && update.phase === 'ready' && dismissed !== update.version &&
       <PanelTransition open={pane === null}>
-        <UpdateNotice version={update.version} install={() => void desktop.installUpdate()} dismiss={() => setDismissed(update.version)} />
+        <UpdateNotice version={update.version} prepared={update.prepared} install={() => void desktop.installUpdate()} dismiss={() => setDismissed(update.version)} />
       </PanelTransition>}
   </section>;
 

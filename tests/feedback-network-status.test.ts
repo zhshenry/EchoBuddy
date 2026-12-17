@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { feedbackCapsuleState, type FeedbackDelivery } from '../shared/feedback';
@@ -13,10 +12,6 @@ function markup(props: { checking: boolean; error?: string; delivery?: Pick<Feed
   return renderToStaticMarkup(createElement(FeedbackNetworkStatus, { checking: props.checking, error: props.error ?? '', delivery: props.delivery }));
 }
 
-function capsules(html: string): Array<[string, string]> {
-  return [...html.matchAll(/class="feedback-capsule is-(checking|confirmed|unconfirmed)"[^>]*>[\s\S]*?(公司内网|公网)/g)].map(match => [match[2], match[1]]);
-}
-
 test('capsule state stays in progress until a check concludes, then follows each probe independently', () => {
   assert.equal(feedbackCapsuleState(true, false, true), 'checking');
   assert.equal(feedbackCapsuleState(true, true, false), 'checking');
@@ -26,45 +21,30 @@ test('capsule state stays in progress until a check concludes, then follows each
   assert.equal(feedbackCapsuleState(false, false, true), 'confirmed');
 });
 
-test('confirmed, unconfirmed, and in-progress network results render as fixed capsules', () => {
-  const both = markup({ checking: false, delivery: delivery(true, true) });
-  assert.deepEqual(capsules(both), [['公司内网', 'confirmed'], ['公网', 'confirmed']]);
-  assert.match(both, /公司内网已确认，公网已确认/);
-  assert.match(both, /· \d{2}:\d{2}/);
-  assert.equal(both.includes('已连接公司网络'), false);
-
-  const neither = markup({ checking: false, delivery: delivery(false, false) });
-  assert.deepEqual(capsules(neither), [['公司内网', 'unconfirmed'], ['公网', 'unconfirmed']]);
-  assert.match(neither, /公司内网未确认，公网未确认/);
-  assert.equal(neither.includes('is-confirmed'), false);
-  assert.equal(neither.includes('暂未检测到可用通道'), false);
-
-  const onlineOnly = markup({ checking: false, delivery: delivery(false, true) });
-  assert.deepEqual(capsules(onlineOnly), [['公司内网', 'unconfirmed'], ['公网', 'confirmed']]);
-  assert.match(onlineOnly, /公司内网未确认，公网已确认/);
-  assert.equal(onlineOnly.includes('公司网络未确认，在线反馈可用'), false);
-
-  const checking = markup({ checking: true, delivery: delivery(true, true) });
-  assert.deepEqual(capsules(checking), [['公司内网', 'checking'], ['公网', 'checking']]);
-  assert.match(checking, /正在检测公司网络和在线反馈服务/);
-  assert.match(checking, /检测中…/);
-  assert.match(checking, /aria-busy="true"/);
-  assert.equal(checking.includes('is-confirmed'), false);
-  assert.equal(checking.includes('· '), false);
-
-  const failed = markup({ checking: false, error: '无法检测反馈通道，可重新检测或手动选择。', delivery: delivery(true, true) });
-  assert.deepEqual(capsules(failed), [['公司内网', 'unconfirmed'], ['公网', 'unconfirmed']]);
-  assert.match(failed, /无法检测反馈通道，可重新检测或手动选择。/);
-  assert.equal(failed.includes('is-confirmed'), false);
-  assert.equal(failed.includes('aria-busy'), false);
-
-  const pending = markup({ checking: false });
-  assert.deepEqual(capsules(pending), [['公司内网', 'unconfirmed'], ['公网', 'unconfirmed']]);
-  assert.match(pending, /尚未检测反馈通道/);
-  assert.match(pending, /尚未检测/);
+test('one neutral status including accessible text is identical for every reachable route', () => {
+  const online = markup({ checking: false, delivery: delivery(false, true) });
+  assert.equal(markup({ checking: false, delivery: delivery(true, false) }), online);
+  assert.equal(markup({ checking: false, delivery: delivery(true, true) }), online);
+  assert.equal(online.match(/feedback-capsule is-confirmed/g)?.length, 1);
+  assert.match(online, /反馈通道可用/);
+  assert.match(online, /· \d{2}:\d{2}/);
+  assert.doesNotMatch(online, /内网|公网|公司网络|WeLink/i);
 });
 
-test('the feedback page shows capsules under the method controls and keeps the current channel explanation', () => {
+test('pending and failed checks hide stale results, time and raw errors', () => {
+  const previous = delivery(true, true);
+  const checking = markup({ checking: true, delivery: previous });
+  assert.match(checking, /aria-busy="true"/);
+  assert.match(checking, /正在检测…/);
+  assert.equal(markup({ checking: false }), checking);
+  const unavailable = markup({ checking: false, delivery: delivery(false, false) });
+  assert.match(unavailable, /is-unconfirmed/);
+  assert.match(unavailable, /反馈通道不可用/);
+  assert.equal(markup({ checking: false, error: '内网 WeLink', delivery: previous }), unavailable);
+  assert.doesNotMatch(checking + unavailable, /内网|公网|公司网络|WeLink|is-confirmed|· /i);
+});
+
+test('the initial page waits for detection before presenting a destination or manual handoff', () => {
   const html = renderToStaticMarkup(createElement(FeedbackPanel, {
     api: {
       prepare: async () => { throw new Error('unused'); },
@@ -90,18 +70,8 @@ test('the feedback page shows capsules under the method controls and keeps the c
   const route = html.slice(html.indexOf('feedback-routing'), html.indexOf('feedback-compose-footer'));
   const controls = route.indexOf('feedback-route-controls');
   const network = route.indexOf('feedback-network');
-  const location = route.indexOf('仅保存在本机');
-  assert.ok(controls >= 0 && network > controls && location > network);
-  assert.deepEqual(capsules(route), [['公司内网', 'checking'], ['公网', 'checking']]);
-  assert.match(route, /检测中…/);
+  assert.ok(controls >= 0 && network > controls);
+  assert.match(route, /正在检测…/);
   assert.match(route, /自动选择/);
-  assert.equal(route.includes('已连接公司网络'), false);
-  assert.equal(route.includes('openx.huawei.com'), false);
-  assert.equal(html.includes('/health'), false);
-
-  const source = readFileSync(new URL('../src/views/FeedbackPanel.tsx', import.meta.url), 'utf8');
-  assert.match(route, /你可以手动选择反馈方式，或保存反馈包。/);
-  assert.equal(source.includes('已连接公司网络'), false);
-  assert.equal(source.includes('公司网络未确认，在线反馈可用'), false);
-  assert.equal(source.includes('暂未检测到可用通道'), false);
+  assert.doesNotMatch(html, /feedback-destination|仅保存在本机|内网|公网|公司网络|WeLink|intranet|\/health/i);
 });

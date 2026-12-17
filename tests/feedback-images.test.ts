@@ -286,8 +286,8 @@ test('the feedback page shows an empty attachment area, removable thumbnails, er
   assert.match(page, /添加图片/);
   assert.match(page, /可选，支持粘贴，最多 5 张/);
   assert.match(page, /不自动读取聊天、记忆、录音或文件。/);
-  assert.match(page, /公司内网/);
-  assert.match(page, /公网/);
+  assert.match(page, /正在检测…/);
+  assert.doesNotMatch(page, /内网|公网|WeLink/i);
   assert.equal(page.includes('feedback-thumb'), false);
   assert.equal(page.includes('已连接公司网络'), false);
   const route = page.indexOf('feedback-routing');

@@ -46,17 +46,19 @@ export class Microphone {
   }
 
   private async disconnect(): Promise<void> {
-    this.source?.disconnect();
+    // Stop the device immediately, but keep the graph connected through the
+    // worklet's final partial block and its ordered end acknowledgement.
     this.stream?.getTracks().forEach(track => { track.onended = null; track.stop(); });
     if (this.worklet && this.context?.state === 'running') {
       await new Promise<void>(resolve => {
-        const timer = window.setTimeout(resolve, 200);
-        this.flush = () => { window.clearTimeout(timer); resolve(); };
+        const timer = setTimeout(resolve, 800);
+        this.flush = () => { clearTimeout(timer); resolve(); };
         this.worklet!.port.postMessage('end');
       });
       this.worklet.port.onmessage = null;
       this.flush = undefined;
     }
+    this.source?.disconnect();
     this.worklet?.disconnect();
     if (this.context && this.context.state !== 'closed') await this.context.close();
   }

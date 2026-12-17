@@ -48,6 +48,7 @@ test('configuration stays local and encrypted; only text is sent through the con
   assert.equal(f.requests[0].url, '/v1/chat/completions');
   assert.equal(f.requests[0].auth, 'Bearer secret-test-key');
   assert.deepEqual(Object.keys(f.requests[0].body).sort(), ['max_tokens', 'messages', 'model', 'stream']);
+  assert.match(f.requests[0].body.messages[0].content, /跨句.*停顿.*问句/);
   assert.equal(f.requests[0].body.messages[1].content, '嗯，整理完成。');
 });
 

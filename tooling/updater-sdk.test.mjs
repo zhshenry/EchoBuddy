@@ -27,6 +27,7 @@ test.after(() => rmSync(directory, { recursive: true, force: true }));
 const sha512 = value => createHash('sha512').update(value).digest('base64');
 
 for (const scenario of [
+  { name: 'stage-capable release prepares verified bytes without quitting', staged: true, feed: ['0.3.1'], expected: '0.3.1' },
   { name: 'stable skips RC', feed: ['0.3.2-rc.1', '0.3.1'], expected: '0.3.1' },
   { name: 'stable subscribes to RC', allow: true, feed: ['0.3.2-rc.1', '0.3.1'], expected: '0.3.2-rc.1' },
   { name: 'RC receives next RC', allow: true, current: '0.3.2-rc.1', feed: ['0.3.2-rc.2', '0.3.1'], expected: '0.3.2-rc.2' },
@@ -53,7 +54,7 @@ for (const scenario of [
       const version = /\/download\/v([^/]+)\//.exec(path)[1];
       if (!path.endsWith(version.includes('-rc.') ? '/rc.yml' : '/latest.yml')) { res.writeHead(404).end(); return; }
       const name = `EchoBuddy-Setup-${version}-x64.exe`;
-      res.end(`version: ${version}\nfiles:\n  - url: ${name}\n    sha512: ${sha512(bytes)}\n    size: ${bytes.length}\n    isAdminRightsRequired: ${admin}\npath: ${name}\nsha512: ${sha512(bytes)}\n`);
+      res.end(`version: ${version}\nfiles:\n  - url: ${name}\n    sha512: ${sha512(bytes)}\n    size: ${bytes.length}\n    isAdminRightsRequired: ${admin}\npath: ${name}\nsha512: ${sha512(bytes)}\nechoBuddyStage: ${scenario.staged ? 1 : 0}\n`);
     } else if (path.endsWith(`/EchoBuddy-Setup-${expected}-x64.exe`)) { res.setHeader('content-length', bytes.length); res.end(corrupt ? Buffer.alloc(bytes.length, 74) : bytes); }
     else res.writeHead(404).end();
   });
@@ -76,7 +77,11 @@ for (const scenario of [
   driver.logger = { info() {}, warn() {}, error() {}, debug() {} };
   driver.on('error', error => errors.push(String(error)));
   driver.spawnLog = (file, args) => { installations++; handoffs.push({ file, args }); assert.equal(sha512(readFileSync(admin ? args[0] : file)), sha512(bytes)); return Promise.resolve(); };
-  const updates = new AppUpdates(current, driver, () => {}, () => false, allow, automatic);
+  const updates = new AppUpdates(current, driver, () => {}, () => false, allow, automatic, async info => {
+    assert.equal(scenario.staged, true);
+    assert.equal(sha512(readFileSync(info.downloadedFile)), sha512(bytes));
+    return async () => { quits++; };
+  });
   if (!automatic) {
     await updates.checkAutomatically();
     assert.equal(received.length, 0);
@@ -92,6 +97,13 @@ for (const scenario of [
     return;
   }
   assert.equal(updates.snapshot().phase, corrupt ? 'error' : 'ready');
+  if (scenario.staged) {
+    assert.equal(updates.snapshot().prepared, true);
+    assert.equal(updates.install(), true);
+    assert.equal(quits, 1);
+    assert.equal(installations, 0);
+    return;
+  }
   assert.ok(received.includes(`/zhshenry/EchoBuddy/releases/download/v${expected}/${expected.includes('-rc.') ? 'rc' : 'latest'}.yml`));
   if (corrupt) { assert.equal(updates.install(), false); assert.match(errors.join('\n'), /checksum/i); }
   else {

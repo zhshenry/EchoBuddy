@@ -109,6 +109,7 @@ function bridge(): DesktopBridge {
     setTextMode: async mode => { calls.textModes.push(mode); }, setTranslationLanguage: async () => {}, setDockOnEdge: async () => {}, toggleLanguage: async () => {},
     setAvatar: async () => true, beginShortcut: async () => false, finishShortcut: async () => null,
     checkUpdate: async () => {}, setAutomaticUpdates: async () => false, setPrereleaseUpdates: async () => false, installUpdate: async () => false, releases: async () => {},
+    dismissReboot: async () => {},
     onDictation: () => unsubscribe, onMeetingCapture: () => unsubscribe, onMeetingLibrary: () => unsubscribe, onPreferences: () => unsubscribe,
     onLanguagePanel: () => unsubscribe, onSettingsPage: () => unsubscribe, onSettingsDragRefresh: () => unsubscribe,
     onUpdate: () => unsubscribe, onOverlayDock: () => unsubscribe, onOverlayPointer: () => unsubscribe, onShortcutCancelled: () => unsubscribe,
@@ -213,6 +214,32 @@ function rule(selector: string): string {
   assert.ok(body, selector);
   return body;
 }
+
+test('reboot notice waits for idle and the settings close button dismisses the entire reminder', async () => {
+  const value = snapshot({ dock: dock(false) });
+  value.update.reboot = 'notice';
+  const dismissed: string[] = [];
+  const previous = window.echoBuddy.dismissReboot;
+  window.echoBuddy.dismissReboot = async target => { dismissed.push(target); };
+  const view = await mount({ ...value, dictation: { ...value.dictation, pending: '待写入' } });
+  try {
+    assert.equal(document.querySelector('.reboot-notice'), null);
+    await view.render(value);
+    await click(button('知道了'));
+    assert.deepEqual(dismissed, ['notice']);
+    await view.render({ ...value, update: { ...value.update, reboot: 'card' } });
+    assert.equal(document.querySelector('.reboot-notice'), null);
+    await click(button('设置'));
+    assert.match(settingsPanel()!.textContent!, /需要重启电脑/);
+    await click(button('关闭本次重启提醒'));
+    assert.deepEqual(dismissed, ['notice', 'card']);
+    await view.render({ ...value, update: { ...value.update, reboot: undefined } });
+    assert.doesNotMatch(settingsPanel()!.textContent!, /需要重启电脑/);
+  } finally {
+    window.echoBuddy.dismissReboot = previous;
+    await view.unmount();
+  }
+});
 
 test('idle expand from the collapsed bar opens the overlay settings dropdown', async () => {
   resetCalls();

@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, net, protocol, safeStorage, screen, session, shell, Tray } from 'electron';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import { existsSync, readFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { autoUpdater } from 'electron-updater';
@@ -23,6 +23,8 @@ import { watchSettingsDragRefresh } from './settings-drag-refresh';
 import { SpeechEngine } from './speech/engine';
 import { SpeakerSession } from './speech/speaker-session';
 import { AppUpdates, releasesUrl } from './updater';
+import { rebootReminder } from './reboot-reminder';
+import { checkInstaller, prepareWindowsUpdate } from './update-stage';
 import { WindowsInput } from './windows-input';
 import { registerFeedbackIpc } from './feedback-ipc';
 import { recordFeedbackEvent } from './feedback-service';
@@ -311,8 +313,21 @@ async function start() {
   }, text => clipboard.writeText(text));
   let editing: ShortcutAction | null = null;
   const updateEnabled = app.isPackaged && existsSync(join(process.resourcesPath, 'app-update.yml'));
-  const updates = new AppUpdates(app.getVersion(), updateEnabled ? autoUpdater : null, value => say('update:state', value),
-    () => editing !== null || speaker.active || meeting.active || dictation.blocksInstall() || voiceEdit.blocksInstall(), saved.allowPrerelease, saved.autoUpdate);
+  const blocksUpdate = () => editing !== null || speaker.active || meeting.active || dictation.blocksInstall() || voiceEdit.blocksInstall();
+  const reboot = app.isPackaged ? rebootReminder(process.resourcesPath, app.getPath('userData')) : undefined;
+  const updateState = () => ({ ...updates.snapshot(), reboot: reboot?.status });
+  const updates = new AppUpdates(app.getVersion(), updateEnabled ? autoUpdater : null, () => say('update:state', updateState()),
+    blocksUpdate, saved.allowPrerelease, saved.autoUpdate, async (info, signal, disconnected) => {
+      await checkInstaller(info.downloadedFile, info.sha512, signal);
+      signal.throwIfAborted();
+      return prepareWindowsUpdate(signal, disconnected, (token, failed) => {
+        if (blocksUpdate()) { failed(); return; }
+        const helper = spawn(join(process.resourcesPath, 'elevate.exe'), [info.downloadedFile, '--echo-stage=' + token],
+          { windowsHide: true, detached: true, stdio: 'ignore', cwd: app.getPath('temp') });
+        helper.once('error', failed).once('exit', code => { if (code !== 0) failed(); });
+        helper.unref();
+      }, () => app.quit());
+    });
 
   const shortcutActive = Object.fromEntries(SHORTCUT_ACTIONS.map(action => [action, false])) as Preferences['shortcutActive'];
   let quitting = false;
@@ -442,7 +457,7 @@ async function start() {
     });
   }
   handle('desktop:snapshot', () => ({
-    dictation: dictation.snapshot(), meeting: meeting.snapshot(), update: updates.snapshot(), preferences: prefs(), dock: overlay.snapshot(), textService: textService.state(),
+    dictation: dictation.snapshot(), meeting: meeting.snapshot(), update: updateState(), preferences: prefs(), dock: overlay.snapshot(), textService: textService.state(),
   }), 'all');
   function clearModelPrompt(keepTask = false) {
     if (!modelPrompt) return;
@@ -691,6 +706,11 @@ async function start() {
     return updates.setAllowPrerelease(value);
   }, 'settings');
   handle('update:install', () => updates.install(), 'both');
+  handle('update:dismiss-reboot', (target: unknown) => {
+    if (target !== 'notice' && target !== 'card') return;
+    reboot?.dismiss(target);
+    say('update:state', updateState());
+  }, 'both');
   handle('update:releases', () => shell.openExternal(releasesUrl), 'settings');
 
   const tray = new Tray(nativeImage.createFromPath(join(appPath, 'assets/tray.png')));
