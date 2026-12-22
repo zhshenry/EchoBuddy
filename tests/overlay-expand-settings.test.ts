@@ -108,11 +108,12 @@ function bridge(): DesktopBridge {
     setRecordingMode: async mode => { calls.recordingModes.push(mode); }, toggleMeetingSource: async () => {}, setWriteTiming: async () => {},
     setTextMode: async mode => { calls.textModes.push(mode); }, setTranslationLanguage: async () => {}, setDockOnEdge: async () => {}, toggleLanguage: async () => {},
     setAvatar: async () => true, beginShortcut: async () => false, finishShortcut: async () => null,
+    confirmShortcut: async () => null, recheckShortcuts: async () => [],
     checkUpdate: async () => {}, setAutomaticUpdates: async () => false, setPrereleaseUpdates: async () => false, installUpdate: async () => false, releases: async () => {},
     dismissReboot: async () => {},
     onDictation: () => unsubscribe, onMeetingCapture: () => unsubscribe, onMeetingLibrary: () => unsubscribe, onPreferences: () => unsubscribe,
     onLanguagePanel: () => unsubscribe, onSettingsPage: () => unsubscribe, onSettingsDragRefresh: () => unsubscribe,
-    onUpdate: () => unsubscribe, onOverlayDock: () => unsubscribe, onOverlayPointer: () => unsubscribe, onShortcutCancelled: () => unsubscribe,
+    onUpdate: () => unsubscribe, onOverlayDock: () => unsubscribe, onOverlayPointer: () => unsubscribe, onShortcutCancelled: () => unsubscribe, onShortcutResult: () => unsubscribe,
   };
 }
 

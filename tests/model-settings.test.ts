@@ -92,13 +92,14 @@ function bridge(): DesktopBridge {
     setTextMode: async mode => { calls.modes.push(mode); }, setTranslationLanguage: async () => {}, setDockOnEdge: async () => {}, toggleLanguage: async () => {},
     setAvatar: async () => true, beginShortcut: async action => { calls.shortcutBegins.push(action); return calls.shortcutAllowed; },
     finishShortcut: async shortcut => { calls.shortcutFinishes.push(shortcut); return calls.shortcutError; },
+    confirmShortcut: async () => null, recheckShortcuts: async () => [],
     checkUpdate: async () => { calls.checks++; }, setAutomaticUpdates: async value => { calls.automatic.push(value); return calls.automaticSaved; },
     setPrereleaseUpdates: async () => false, installUpdate: async () => false, releases: async () => {},
     dismissReboot: async () => {},
     onDictation: () => unsubscribe, onMeetingCapture: () => unsubscribe, onMeetingLibrary: () => unsubscribe, onPreferences: () => unsubscribe,
     onLanguagePanel: () => unsubscribe, onSettingsPage: callback => { pageListeners.add(callback); return () => pageListeners.delete(callback); },
     onSettingsDragRefresh: () => unsubscribe, onUpdate: () => unsubscribe, onOverlayDock: () => unsubscribe, onOverlayPointer: () => unsubscribe,
-    onShortcutCancelled: () => unsubscribe,
+    onShortcutCancelled: () => unsubscribe, onShortcutResult: () => unsubscribe,
   };
 }
 

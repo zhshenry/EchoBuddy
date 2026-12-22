@@ -22,6 +22,13 @@ export interface DictationState {
 
 export type RecordingMode = 'dictation' | 'meeting';
 export const AVAILABLE_RECORDING_MODES: readonly RecordingMode[] = ['dictation', 'meeting'];
+export type ShortcutWarning = { status: 'warning'; shortcut: string; reason: string };
+export type ShortcutFinishResult = string | null | ShortcutWarning;
+export type ShortcutCaptureEvent =
+  | { status: 'saved'; action: ShortcutAction; shortcut: string }
+  | { status: 'error'; action: ShortcutAction; message: string }
+  | { status: 'warning'; action: ShortcutAction; shortcut: string; reason: string };
+
 export const SHORTCUT_ACTIONS = ['original', 'tidy', 'translate', 'meeting', 'edit'] as const;
 export type ShortcutAction = typeof SHORTCUT_ACTIONS[number];
 export const SHORTCUT_NAMES: Readonly<Record<ShortcutAction, string>> = {
@@ -149,7 +156,9 @@ export interface DesktopBridge {
   toggleLanguage(language: RecognitionLanguage): Promise<void>;
   setAvatar(avatar: string): Promise<boolean>;
   beginShortcut(action: ShortcutAction): Promise<boolean>;
-  finishShortcut(shortcut?: string): Promise<string | null>;
+  finishShortcut(shortcut?: string): Promise<ShortcutFinishResult>;
+  confirmShortcut(action: ShortcutAction, shortcut: string): Promise<string | null>;
+  recheckShortcuts(): Promise<ShortcutAction[]>;
   checkUpdate(): Promise<void>;
   setAutomaticUpdates(value: boolean): Promise<boolean>;
   setPrereleaseUpdates(value: boolean): Promise<boolean>;
@@ -167,6 +176,7 @@ export interface DesktopBridge {
   onOverlayDock(handle: (state: OverlayDock) => void): () => void;
   onOverlayPointer(handle: (point: OverlayPointer) => void): () => void;
   onShortcutCancelled(handle: () => void): () => void;
+  onShortcutResult(handle: (event: ShortcutCaptureEvent) => void): () => void;
 }
 
 declare global {

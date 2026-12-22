@@ -2,21 +2,18 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isBotAvatar } from '../shared/bot-avatar';
 import { AVAILABLE_RECORDING_MODES, DEFAULT_SHORTCUTS, DOCK_SIDES, SHORTCUT_ACTIONS, type DockPlacement, type Preferences } from '../shared/desktop';
+import { isForbiddenShortcut, normalizeShortcut } from '../shared/shortcuts';
 import { normalizeHotword, type Hotword } from '../shared/hotwords';
 import { meetingSources } from '../shared/meeting-contracts';
 import { RECOGNITION_LANGUAGES } from '../shared/speech-contracts';
 import { TEXT_MODES } from '../shared/text-processing';
 
 export type SavedPreferences = Omit<Preferences, 'shortcutActive'> & { allowPrerelease: boolean; autoUpdate: boolean; hotwords: Hotword[]; position?: { x: number; y: number }; dock?: DockPlacement };
-const shortcutModifiers = ['Ctrl', 'Alt', 'Shift', 'Win'];
+export { normalizeShortcut };
 
-export function normalizeShortcut(value: unknown): string | undefined {
-  if (typeof value !== 'string') return;
-  const parts = value.split('+'), key = parts.pop() ?? '';
-  if (!/^(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Space)$/.test(key)) return;
-  if (!parts.length) return /^F\d+$/.test(key) ? key : undefined;
-  if (new Set(parts).size !== parts.length || parts.some(part => !shortcutModifiers.includes(part))) return;
-  return [...shortcutModifiers.filter(modifier => parts.includes(modifier)), key].join('+');
+function allowedShortcut(value: unknown): string | undefined {
+  const shortcut = normalizeShortcut(value);
+  return shortcut && !isForbiddenShortcut(shortcut) ? shortcut : undefined;
 }
 
 export function loadPreferences(path: string): SavedPreferences {
@@ -32,15 +29,15 @@ export function loadPreferences(path: string): SavedPreferences {
     const dockOnEdge = typeof saved.dockOnEdge === 'boolean' ? saved.dockOnEdge : defaults.dockOnEdge;
     const languages = Array.isArray(saved.languages)
       ? RECOGNITION_LANGUAGES.filter(language => saved.languages.includes(language)) : [];
-    const originalShortcut = normalizeShortcut(saved.shortcuts?.original) ?? normalizeShortcut(saved.shortcuts?.dictation)
-      ?? normalizeShortcut(saved.shortcut) ?? DEFAULT_SHORTCUTS.original;
-    const meetingShortcut = normalizeShortcut(saved.shortcuts?.meeting);
+    const originalShortcut = allowedShortcut(saved.shortcuts?.original) ?? allowedShortcut(saved.shortcuts?.dictation)
+      ?? allowedShortcut(saved.shortcut) ?? DEFAULT_SHORTCUTS.original;
+    const meetingShortcut = allowedShortcut(saved.shortcuts?.meeting);
     const defaultMeeting = originalShortcut === DEFAULT_SHORTCUTS.meeting ? 'Ctrl+Alt+Shift+M' : DEFAULT_SHORTCUTS.meeting;
     const shortcuts = { ...DEFAULT_SHORTCUTS, original: originalShortcut,
       meeting: meetingShortcut && meetingShortcut !== originalShortcut ? meetingShortcut : defaultMeeting };
     for (const action of SHORTCUT_ACTIONS) {
       if (action === 'original' || action === 'meeting') continue;
-      const shortcut = normalizeShortcut(saved.shortcuts?.[action]);
+      const shortcut = allowedShortcut(saved.shortcuts?.[action]);
       if (shortcut && !Object.values(shortcuts).includes(shortcut)) shortcuts[action] = shortcut;
     }
     return {

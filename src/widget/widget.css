@@ -223,6 +223,8 @@ button:focus-visible { outline: 2px solid var(--acc-deep); outline-offset: 2px; 
 .key-button { gap: 7px; padding: 4px 6px; color: var(--muted); }
 .key-button[aria-pressed="true"], .key-button:hover:enabled { color: var(--acc-deep); background: var(--tint); }
 .keys { display: inline-flex; gap: 3px; vertical-align: middle; }
+.keys.is-error kbd { border-color: #f0b5be; background: #fff7f8; color: var(--acc-deep); }
+.keys.is-warn kbd { border-color: #f3c88b; background: #fffdf8; color: #763b05; }
 kbd {
   display: inline-flex; align-items: center; justify-content: center; border: 1px solid #dedfe1; border-bottom-width: 2px;
   border-radius: 4px; background: #fbfbfc; color: #44474c; min-width: 20px; padding: 1px 4px;
@@ -326,15 +328,53 @@ kbd {
 }
 .release-link { display: flex; align-items: center; gap: 3px; padding: 0; color: #505860; }
 .release-link:hover { text-decoration: underline; }
-.shortcut-error { margin: 3px 0 0; font-size: var(--caption-size); color: var(--acc-deep); }
+.shortcut-error, .shortcut-warning, .shortcut-recovered, .shortcut-binding-hint {
+  display: flex; align-items: flex-start; gap: 5px; margin: 4px 0 0;
+  font-size: var(--caption-size); line-height: 1.45; min-width: 0; max-width: 100%; overflow-wrap: anywhere;
+}
+.shortcut-error svg, .shortcut-warning svg, .shortcut-recovered svg { flex: none; margin-top: 2px; }
+.shortcut-error, .shortcut-binding-hint { color: var(--acc-deep); }
+.shortcut-warning { color: #9a5508; }
+.shortcut-recovered { color: #216444; }
 .shortcut-intro { margin-top: 5px; }
-.shortcut-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; padding: 11px 0; }
+.shortcut-row { padding: 11px 0; min-width: 0; max-width: 100%; }
 .shortcut-row + .shortcut-row { border-top: 1px solid var(--line); }
-.shortcut-copy { flex: 1; min-width: min(180px, 100%); }
+.shortcut-row-main { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; min-width: 0; max-width: 100%; }
+.shortcut-copy { flex: 1; min-width: min(180px, 100%); max-width: 100%; }
 .shortcut-row .shortcut-copy h3 { margin: 0; }
 .shortcut-copy .text-hint { margin: 3px 0 0; }
 .shortcut-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; min-width: 0; max-width: 100%; margin-left: auto; }
 .shortcut-clear { flex: none; }
+.shortcut-pulse {
+  width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--accent);
+  animation: shortcut-pulse 1.2s ease-in-out infinite;
+}
+@keyframes shortcut-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .35; transform: scale(.82); }
+}
+.shortcut-confirm {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px;
+  min-width: 0; max-width: 100%; margin-top: 9px; padding: 10px 12px;
+  border: 1px solid #ffd197; border-radius: 9px; background: #fff8ed;
+}
+.shortcut-confirm-body { display: flex; align-items: flex-start; gap: 8px; flex: 1; min-width: min(220px, 100%); max-width: 100%; }
+.shortcut-confirm-icon { flex: none; margin-top: 2px; color: #d67700; }
+.shortcut-confirm-text { min-width: 0; max-width: 100%; font-size: var(--secondary-text-size); line-height: 1.5; color: #763b05; overflow-wrap: anywhere; }
+.shortcut-confirm-text p { margin: 2px 0 0; }
+.shortcut-confirm-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; font-weight: var(--semibold); }
+.shortcut-confirm-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-left: auto; min-width: 0; max-width: 100%; }
+.shortcut-confirm-accept, .shortcut-confirm-cancel {
+  min-height: var(--compact-control-height); padding: 4px 11px; border-radius: 7px;
+  font-size: var(--secondary-text-size); line-height: var(--compact-line-height);
+  max-width: 100%; white-space: normal;
+}
+.shortcut-confirm-accept { border: 1px solid #f0be7a; background: #ffe9cc; color: #763b05; font-weight: var(--semibold); }
+.shortcut-confirm-accept:hover:enabled { background: #ffddaf; }
+.shortcut-confirm-cancel { border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+.shortcut-confirm-cancel:hover:enabled { background: #f4f5f7; }
+.shortcut-confirm-accept:focus-visible, .shortcut-confirm-cancel:focus-visible { outline: 2px solid #a55400; outline-offset: 2px; }
+.shortcut-confirm-accept:disabled, .shortcut-confirm-cancel:disabled { opacity: .55; }
 .message {
   display: flex; align-items: center; gap: 7px; justify-content: space-between;
   padding: 8px 13px 10px 17px; border-top: 1px solid var(--line); background: #faf9f8;

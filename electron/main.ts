@@ -6,7 +6,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { autoUpdater } from 'electron-updater';
 import { isBotAvatar } from '../shared/bot-avatar';
-import { AVAILABLE_RECORDING_MODES, SHORTCUT_ACTIONS, SHORTCUT_NAMES, resolveSettingsPage, type LanguagePanelAnchor, type Preferences, type RecordingMode, type SettingsDestination, type SettingsPage, type ShortcutAction, type WriteTiming } from '../shared/desktop';
+import { AVAILABLE_RECORDING_MODES, SHORTCUT_ACTIONS, resolveSettingsPage, type LanguagePanelAnchor, type Preferences, type RecordingMode, type SettingsDestination, type SettingsPage, type ShortcutAction, type ShortcutCaptureEvent, type ShortcutFinishResult, type WriteTiming } from '../shared/desktop';
 import { hotwordKey, normalizeHotword, type Hotword, type HotwordChange } from '../shared/hotwords';
 import { MEETING_SOURCES, type MeetingLibrary, type MeetingSource, type MeetingSpeaker } from '../shared/meeting-contracts';
 import type { SpeakerCapture, VoiceprintEnrollment, VoiceprintId } from '../shared/speaker-contracts';
@@ -18,14 +18,15 @@ import { MeetingStore, meetingId } from './meeting/store';
 import { MeetingTranscription } from './meeting/transcription';
 import { createOverlay } from './overlay';
 import { fitOverlay } from './overlay-position';
-import { loadPreferences, normalizeShortcut, savePreferences } from './preferences';
+import { loadPreferences, savePreferences } from './preferences';
+import { confirmWarningShortcut, evaluateAndApplyShortcut, recheckInactiveShortcuts, type ShortcutBindings } from './shortcut-policy';
 import { watchSettingsDragRefresh } from './settings-drag-refresh';
 import { SpeechEngine } from './speech/engine';
 import { SpeakerSession } from './speech/speaker-session';
 import { AppUpdates, releasesUrl } from './updater';
 import { rebootReminder } from './reboot-reminder';
 import { checkInstaller, prepareWindowsUpdate } from './update-stage';
-import { WindowsInput } from './windows-input';
+import { WindowsInput, type ShortcutCaptureSession } from './windows-input';
 import { registerFeedbackIpc } from './feedback-ipc';
 import { recordFeedbackEvent } from './feedback-service';
 import { modelPromptResult, shouldHoldShortDictation, TEXT_MODES, type ModelPromptAction, type TextMode, type TranslationLanguage, type TextServiceDraft } from '../shared/text-processing';
@@ -231,6 +232,11 @@ async function start() {
       finishShortcut();
       say('preferences:shortcut-cancelled');
     });
+    target.on('minimize', () => {
+      if (quitting || !editing) return;
+      finishShortcut();
+      say('preferences:shortcut-cancelled');
+    });
     target.on('closed', () => {
       settingsWindow = undefined;
       speaker.cancel();
@@ -314,6 +320,11 @@ async function start() {
     say('edit:state', value);
   }, text => clipboard.writeText(text));
   let editing: ShortcutAction | null = null;
+  let shortcutCapture: ShortcutCaptureSession | undefined;
+  function stopShortcutCapture() {
+    shortcutCapture?.stop();
+    shortcutCapture = undefined;
+  }
   const updateEnabled = app.isPackaged && existsSync(join(process.resourcesPath, 'app-update.yml'));
   const blocksUpdate = () => editing !== null || speaker.active || meeting.active || dictation.blocksInstall() || voiceEdit.blocksInstall();
   const reboot = app.isPackaged ? rebootReminder(process.resourcesPath, app.getPath('userData')) : undefined;
@@ -358,6 +369,18 @@ async function start() {
     try { return globalShortcut.register(value.replace('Win+', 'Super+'), () => toggle(action)); }
     catch { return false; }
   }
+  function unregisterShortcut(value: string) {
+    if (!value) return;
+    try { globalShortcut.unregister(value.replace('Win+', 'Super+')); }
+    catch { /* ignore */ }
+  }
+  const shortcutBindings: ShortcutBindings = {
+    get shortcuts() { return saved.shortcuts; },
+    shortcutActive,
+    register: registerShortcut,
+    unregister: unregisterShortcut,
+    persist,
+  };
   function registerShortcuts() {
     for (const action of SHORTCUT_ACTIONS) {
       if (!shortcutActive[action]) shortcutActive[action] = registerShortcut(action);
@@ -408,31 +431,15 @@ async function start() {
       [...saved.hotwords.map(word => word.text), ...speaker.listProfiles().map(profile => profile.name)]),
       saved.languages);
   }
-  function finishShortcut(value?: string): string | null {
+  function finishShortcut(value?: string): ShortcutFinishResult {
+    stopShortcutCapture();
     const action = editing;
     if (!action) return null;
     editing = null;
-    let error = null;
-    if (value !== undefined) {
-      const shortcut = value === '' ? '' : normalizeShortcut(value);
-      const duplicate = SHORTCUT_ACTIONS.find(other => other !== action && shortcut && saved.shortcuts[other] === shortcut);
-      if (shortcut === undefined) error = '请选择一个组合键或 F1～F12。';
-      else if (!shortcut && (action === 'original' || action === 'meeting')) error = '原文听写和会议录音需要保留快捷键。';
-      else if (duplicate) error = '此快捷键已用于「' + SHORTCUT_NAMES[duplicate] + '」，请选择其他组合键。';
-      else if (!shortcut || registerShortcut(action, shortcut)) {
-        const previous = saved.shortcuts[action];
-        saved.shortcuts[action] = shortcut;
-        if (persist()) shortcutActive[action] = !!shortcut;
-        else {
-          saved.shortcuts[action] = previous;
-          if (shortcut) globalShortcut.unregister(shortcut.replace('Win+', 'Super+'));
-          error = '无法保存快捷键，原设置已保留。';
-        }
-      } else error = '这个快捷键已被占用，原设置已保留。';
-    }
+    const result = evaluateAndApplyShortcut(shortcutBindings, action, value);
     registerShortcuts();
     say('preferences:state', prefs());
-    return error;
+    return result;
   }
   registerShortcuts();
 
@@ -687,9 +694,49 @@ async function start() {
     globalShortcut.unregisterAll();
     for (const item of SHORTCUT_ACTIONS) shortcutActive[item] = false;
     editing = action;
+    if (process.platform === 'win32' && settingsWindow && !settingsWindow.isDestroyed()) {
+      const targetAction = action;
+      shortcutCapture = input.captureShortcut(settingsWindow.getNativeWindowHandle(), {
+        onKey: key => {
+          if (quitting || editing !== targetAction) return;
+          if (key === 'Escape') {
+            finishShortcut();
+            say('preferences:shortcut-cancelled');
+            return;
+          }
+          const result = finishShortcut(key);
+          const event: ShortcutCaptureEvent = typeof result === 'string'
+            ? { status: 'error', action: targetAction, message: result }
+            : result && typeof result === 'object'
+              ? { status: 'warning', action: targetAction, shortcut: result.shortcut, reason: result.reason }
+              : { status: 'saved', action: targetAction, shortcut: saved.shortcuts[targetAction] };
+          say('preferences:shortcut-result', event);
+        },
+        onCancel: () => {
+          if (quitting || editing !== targetAction) return;
+          finishShortcut();
+          say('preferences:shortcut-cancelled');
+        },
+      });
+    }
     return true;
   }, 'settings');
   handle('preferences:finish-shortcut', finishShortcut, 'settings');
+  handle('preferences:confirm-shortcut', (action: ShortcutAction, shortcut: string) => {
+    if (!SHORTCUT_ACTIONS.includes(action) || typeof shortcut !== 'string' || editing || speaker.active || meeting.active ||
+        voiceEdit.active || updates.isInstalling() || dictation.snapshot().phase !== 'idle') {
+      return '当前无法修改快捷键，请稍后再试。';
+    }
+    const error = confirmWarningShortcut(shortcutBindings, action, shortcut);
+    say('preferences:state', prefs());
+    return error;
+  }, 'settings');
+  handle('preferences:recheck-shortcuts', () => {
+    if (quitting || editing || updates.isInstalling()) return [] as ShortcutAction[];
+    const recovered = recheckInactiveShortcuts(shortcutBindings);
+    if (recovered.length) say('preferences:state', prefs());
+    return recovered;
+  }, 'settings');
   handle('update:check', () => updates.check(), 'both');
   handle('update:automatic', (value: unknown) => {
     if (typeof value !== 'boolean' || updates.isInstalling()) return false;
@@ -759,6 +806,7 @@ async function start() {
       return;
     }
     quitting = true;
+    stopShortcutCapture();
     wordLearning.stop(false);
     voiceEdit.end(false);
     dictation.cancelProcessing();

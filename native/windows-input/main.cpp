@@ -17,6 +17,7 @@
 
 #include "chat-target-watch.h"
 #include "previous-install.h"
+#include "shortcut-capture.h"
 #include "../windows-tsf/registration.h"
 
 using Microsoft::WRL::ComPtr;
@@ -845,6 +846,10 @@ static std::string observationHex(const std::wstring& text) {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 4 && std::strcmp(argv[2], "--capture-shortcut") == 0) {
+        const auto appPid = std::strtoul(argv[1], nullptr, 10);
+        return shortcut_capture::run(appPid, argv[3]);
+    }
     if (argc == 4 && std::strcmp(argv[2], "--only-target") == 0) {
         permittedTarget = std::strtoul(argv[3], nullptr, 10);
         if (!permittedTarget) return 2;

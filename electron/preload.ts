@@ -111,6 +111,8 @@ const bridge: DesktopBridge = {
   setAvatar: avatar => ipcRenderer.invoke('preferences:avatar', avatar),
   beginShortcut: mode => ipcRenderer.invoke('preferences:begin-shortcut', mode),
   finishShortcut: shortcut => ipcRenderer.invoke('preferences:finish-shortcut', shortcut),
+  confirmShortcut: (action, shortcut) => ipcRenderer.invoke('preferences:confirm-shortcut', action, shortcut),
+  recheckShortcuts: () => ipcRenderer.invoke('preferences:recheck-shortcuts'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   setAutomaticUpdates: value => ipcRenderer.invoke('update:automatic', value),
   setPrereleaseUpdates: value => ipcRenderer.invoke('update:prerelease', value),
@@ -135,5 +137,6 @@ const bridge: DesktopBridge = {
     };
   },
   onShortcutCancelled: callback => listen('preferences:shortcut-cancelled', callback),
+  onShortcutResult: callback => listen('preferences:shortcut-result', callback),
 };
 contextBridge.exposeInMainWorld('echoBuddy', bridge);

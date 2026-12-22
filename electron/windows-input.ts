@@ -6,6 +6,9 @@ import { EDIT_RESULT_MAX, EDIT_SOURCE_MAX, type SelectedText } from '../shared/v
 
 export type WriteResult = 'written' | 'moved' | 'partial' | 'paste-unconfirmed' | 'unavailable';
 export type CaptureResult = 'captured' | 'paste-on-stop' | 'unavailable';
+export interface ShortcutCaptureSession {
+  stop(): void;
+}
 
 export class WindowsInput {
   private child?: ChildProcessWithoutNullStreams;
@@ -17,6 +20,76 @@ export class WindowsInput {
   async overlayInputReady(handle: Buffer): Promise<boolean | undefined> {
     const value = await this.ask('overlay-input ' + Buffer.from(handle).reverse().toString('hex'));
     return value === 'ready' ? true : value === 'hidden' ? false : undefined;
+  }
+
+  captureShortcut(
+    handle: Buffer,
+    callbacks: { onKey: (shortcut: string) => void; onCancel: () => void },
+    delayMs = 15,
+  ): ShortcutCaptureSession {
+    const hex = Buffer.from(handle).reverse().toString('hex');
+    let child: ChildProcessWithoutNullStreams | undefined;
+    let stopped = false;
+    let settled = false;
+    let ready = false;
+
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      clearTimeout(timer);
+      const proc = child;
+      child = undefined;
+      if (!proc) return;
+      try { proc.stdin.end('stop\n'); } catch { /* ignore */ }
+      setTimeout(() => {
+        if (!proc.killed) {
+          try { proc.kill(); } catch { /* ignore */ }
+        }
+      }, 200).unref();
+    };
+
+    const timer = setTimeout(() => {
+      if (stopped) return;
+      try {
+        const proc = spawn(this.executable, [String(process.pid), '--capture-shortcut', hex], { windowsHide: true });
+        child = proc;
+        proc.stderr.resume();
+        createInterface({ input: proc.stdout }).on('line', raw => {
+          if (stopped || settled || child !== proc) return;
+          const line = raw.trim();
+          if (line === 'ready') { ready = true; return; }
+          if (line.startsWith('key ')) {
+            settled = true;
+            stop();
+            callbacks.onKey(line.slice(4));
+            return;
+          }
+          if (line === 'cancelled') {
+            settled = true;
+            stop();
+            callbacks.onCancel();
+            return;
+          }
+          if (line === 'unavailable') stop();
+        });
+        proc.on('exit', () => {
+          if (child === proc) child = undefined;
+          if (!stopped && !settled && ready) {
+            settled = true;
+            callbacks.onCancel();
+          }
+        });
+        proc.on('error', () => {
+          if (child === proc) child = undefined;
+        });
+        proc.stdin.on('error', () => {});
+      } catch {
+        // Fall back silently to renderer keydown capture.
+      }
+    }, delayMs);
+    timer.unref();
+
+    return { stop };
   }
 
   async capture(shortcut?: string, streaming = false): Promise<CaptureResult> {
